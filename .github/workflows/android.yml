@@ -107,10 +107,10 @@ jobs:
           {
             echo "Build run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo '```text'
-            echo '--- IMPORT LOG ---'
-            cat build/import.log 2>/dev/null || true
-            echo '--- EXPORT LOG ---'
-            cat build/export.log 2>/dev/null || true
+            echo '--- IMPORT LOG (LAST 120 LINES) ---'
+            tail -120 build/import.log 2>/dev/null || true
+            echo '--- EXPORT LOG (LAST 160 LINES) ---'
+            tail -160 build/export.log 2>/dev/null || true
             echo '--- EXPORT PRESET ---'
             cat export_presets.cfg
             echo '```'
