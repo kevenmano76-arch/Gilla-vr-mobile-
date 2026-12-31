@@ -28,6 +28,9 @@ jobs:
           java -version
           test -d "$ANDROID_HOME"
           ls "$ANDROID_HOME"
+          if [ -x "$ANDROID_HOME/platform-tools/adb" ]; then
+            "$ANDROID_HOME/platform-tools/adb" start-server || true
+          fi
 
       - name: Install Godot and export templates
         shell: bash
@@ -42,9 +45,14 @@ jobs:
           curl -L --fail --retry 3 \
             https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz \
             -o /tmp/godot-templates.zip
+          rm -rf /tmp/godot-templates
+          mkdir -p /tmp/godot-templates
+          unzip -q /tmp/godot-templates.zip -d /tmp/godot-templates
           mkdir -p "$HOME/.local/share/godot/export_templates/4.3.stable"
-          unzip -q /tmp/godot-templates.zip \
-            -d "$HOME/.local/share/godot/export_templates/4.3.stable"
+          find /tmp/godot-templates -type f \
+            -exec cp {} "$HOME/.local/share/godot/export_templates/4.3.stable/" \;
+          find "$HOME/.local/share/godot/export_templates/4.3.stable" \
+            -maxdepth 1 -type f | sort | head -20
           /tmp/godot/Godot_v4.3-stable_linux.x86_64 --version
 
       - name: Import Godot project
