@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Gilla VR Mobile 1.1
 
 on:
   push:
@@ -8,16 +8,54 @@ on:
 
 permissions:
   contents: write
-  issues: write
 
 jobs:
-  android:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check Android SDK
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install JavaScript dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --prefix server
+          npm ci --prefix web
+          npm audit --prefix server
+          npm audit --prefix web
+
+      - name: Run server and logic tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm test --prefix server
+          npm test --prefix web
+
+      - name: Build JavaScript client
+        shell: bash
+        run: npm run build --prefix web
+
+      - name: Install browser test runtime
+        shell: bash
+        run: web/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Smoke test 3D client and PC menu
+        shell: bash
+        run: npm run test:browser --prefix web
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Check and install Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
@@ -25,147 +63,94 @@ jobs:
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
-          java -version
-          JAVA_BIN="$(readlink -f "$(command -v java)")"
-          export JAVA_HOME="${JAVA_HOME:-$(dirname "$(dirname "$JAVA_BIN")")}"
-          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
           test -d "$ANDROID_HOME"
-          ls "$ANDROID_HOME"
-          if [ -x "$ANDROID_HOME/platform-tools/adb" ]; then
-            "$ANDROID_HOME/platform-tools/adb" start-server || true
+          if [ ! -d "$ANDROID_HOME/platforms/android-34" ] || [ ! -d "$ANDROID_HOME/build-tools/34.0.0" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME" -type f -path '*/bin/sdkmanager' | head -n 1)"
+            if [ -z "$SDKMANAGER" ]; then
+              echo "Android sdkmanager não encontrado em $ANDROID_HOME"
+              exit 1
+            fi
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
           fi
+          ls "$ANDROID_HOME/platforms"
+          ls "$ANDROID_HOME/build-tools"
 
-      - name: Install Godot and export templates
+      - name: Install Gradle
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p /tmp/godot /tmp/godot-templates
-          curl -L --fail --retry 3 \
-            https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip \
-            -o /tmp/godot.zip
-          unzip -q /tmp/godot.zip -d /tmp/godot
-          chmod +x /tmp/godot/Godot_v4.3-stable_linux.x86_64
-          curl -L --fail --retry 3 \
-            https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz \
-            -o /tmp/godot-templates.zip
-          rm -rf /tmp/godot-templates
-          mkdir -p /tmp/godot-templates
-          unzip -q /tmp/godot-templates.zip -d /tmp/godot-templates
-          mkdir -p "$HOME/.local/share/godot/export_templates/4.3.stable"
-          find /tmp/godot-templates -type f \
-            -exec cp {} "$HOME/.local/share/godot/export_templates/4.3.stable/" \;
-          find "$HOME/.local/share/godot/export_templates/4.3.stable" \
-            -maxdepth 1 -type f | sort | head -20
-          /tmp/godot/Godot_v4.3-stable_linux.x86_64 --version
+          curl -L --fail --retry 3 https://services.gradle.org/distributions/gradle-8.9-bin.zip -o /tmp/gradle.zip
+          rm -rf /opt/gradle-8.9
+          unzip -q /tmp/gradle.zip -d /opt
+          echo "/opt/gradle-8.9/bin" >> "$GITHUB_PATH"
+          gradle --version
 
-      - name: Import Godot project
+      - name: Prepare Android web assets
         shell: bash
-        run: |
-          set -u
-          mkdir -p build
-          /tmp/godot/Godot_v4.3-stable_linux.x86_64 \
-            --headless --verbose --path . --editor --quit \
-            > build/import.log 2>&1
-          status=$?
-          cat build/import.log
-          exit "$status"
+        run: node scripts/prepare-android.mjs
 
-      - name: Smoke test Godot scene
-        shell: bash
-        run: |
-          set -u
-          /tmp/godot/Godot_v4.3-stable_linux.x86_64 \
-            --headless --path . --quit-after 120 \
-            > build/smoke.log 2>&1
-          status=$?
-          cat build/smoke.log
-          if grep -q "SCRIPT ERROR" build/smoke.log; then
-            echo "::error::Script errors during Godot smoke test"
-            exit 1
-          fi
-          exit "$status"
-
-      - name: Create temporary Android keystore
+      - name: Create temporary release signing key
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p android
-          if [ ! -f android/debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore android/debug.keystore \
-              -storepass android -keypass android \
-              -alias androiddebugkey -keyalg RSA -keysize 2048 \
-              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          fi
-
-      - name: Export Android APK
-        shell: bash
-        run: |
-          set -u
-          mkdir -p build
-          /tmp/godot/Godot_v4.3-stable_linux.x86_64 \
-            --headless --verbose --path . --export-release "Android" \
-            build/gilla-vr-mobile.apk > build/export.log 2>&1
-          status=$?
-          cat build/export.log
-          if [ "$status" -ne 0 ]; then
-            echo "::error::Godot export failed with code $status"
-            tail -40 build/export.log | while IFS= read -r line; do
-              echo "::error::$line"
-            done
-            exit "$status"
-          fi
-          test -s build/gilla-vr-mobile.apk
-
-      - name: Report export failure
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
+          keytool -genkeypair -v \
+            -keystore /tmp/gilla-release.keystore \
+            -storepass gilla-ci-only -keypass gilla-ci-only \
+            -alias gilla -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Gilla CI,O=Gilla,C=BR" >/dev/null 2>&1
           {
-            echo "Build run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-            echo '```text'
-            echo '--- IMPORT LOG (LAST 120 LINES) ---'
-            tail -120 build/import.log 2>/dev/null || true
-            echo '--- SMOKE LOG (LAST 120 LINES) ---'
-            tail -120 build/smoke.log 2>/dev/null || true
-            echo '--- EXPORT LOG (LAST 160 LINES) ---'
-            tail -160 build/export.log 2>/dev/null || true
-            echo '--- EXPORT PRESET ---'
-            cat export_presets.cfg
-            echo '```'
-          } > /tmp/gilla-build-error.md
-          gh issue create \
-            --repo "${{ github.repository }}" \
-            --title "CI diagnostics ${{ github.run_id }}" \
-            --body-file /tmp/gilla-build-error.md
+            echo "GILLA_KEYSTORE=/tmp/gilla-release.keystore"
+            echo "GILLA_KEYSTORE_PASSWORD=gilla-ci-only"
+            echo "GILLA_KEY_ALIAS=gilla"
+            echo "GILLA_KEY_PASSWORD=gilla-ci-only"
+          } >> "$GITHUB_ENV"
 
-      - name: Upload build diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gilla-build-diagnostics
-          path: build/export.log
-          if-no-files-found: warn
+      - name: Assemble signed Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          gradle -p android :app:assembleRelease --stacktrace
+          cp android/app/build/outputs/apk/release/app-release.apk build/gilla-vr-mobile-1.1.apk
+          test -s build/gilla-vr-mobile-1.1.apk
+          if [ -x "$ANDROID_HOME/build-tools/34.0.0/aapt" ]; then
+            "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging build/gilla-vr-mobile-1.1.apk | head -n 8
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gilla-vr-mobile-apk
-          path: build/gilla-vr-mobile.apk
+          name: gilla-vr-mobile-1.1-apk
+          path: build/gilla-vr-mobile-1.1.apk
           if-no-files-found: error
 
-      - name: Publish prototype release
+      - name: Upload CI logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gilla-vr-mobile-ci-logs
+          path: |
+            web/test-results/
+            web/playwright-report/
+          if-no-files-found: warn
+
+      - name: Publish Gilla VR Mobile 1.1 release
         if: success()
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
           set -euo pipefail
-          TAG="v0.1.0-prototype-${{ github.run_id }}"
-          gh release create "$TAG" build/gilla-vr-mobile.apk \
-            --repo "${{ github.repository }}" \
-            --target "${{ github.sha }}" \
-            --title "Gilla VR Mobile — Protótipo Android" \
-            --notes "Protótipo para testes. Build Android gerado pelo GitHub Actions. Algumas mecânicas ainda estão em implementação."
-          gh release view "$TAG" --repo "${{ github.repository }}" \
-            --json url --jq .url
+          TAG="v1.1.0"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/gilla-vr-mobile-1.1.apk \
+              --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" build/gilla-vr-mobile-1.1.apk \
+              --repo "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
+              --title "Gilla VR Mobile 1.1" \
+              --notes "Reescrita em Kotlin/Android com cliente JavaScript. Usa os modelos GLB enviados, controles de uma e duas mãos, física, PC interativo, servidores, chat e voz. Build validado pelo CI; teste em dispositivo Android ainda é necessário."
+          fi
+          gh release view "$TAG" --repo "${{ github.repository }}" --json url --jq .url

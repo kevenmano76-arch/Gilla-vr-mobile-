@@ -1,0 +1,12 @@
+{
+  "name": "gilla-vr-mobile",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Gilla VR Mobile — Android Kotlin com cliente JavaScript e servidor Node.js",
+  "scripts": {
+    "build:web": "npm --prefix web run build",
+    "prepare:android": "node scripts/prepare-android.mjs",
+    "test": "npm --prefix server test && npm --prefix web test",
+    "start": "node server/index.js"
+  }
+}

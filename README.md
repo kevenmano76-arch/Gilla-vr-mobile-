@@ -1,64 +1,79 @@
-# Gilla VR Mobile
+# Gilla VR Mobile 1.1
 
-Protótipo inicial do jogo em **Godot 4**, voltado para **Android**, com multiplayer **ENet** nativo do Godot.
+Reescrita do fangame multiplayer mobile em **Kotlin para Android + JavaScript**. Não há Godot, Unity, Photon ou Mirror na implementação atual.
 
-A arquitetura alvo recomendada para o escopo completo está documentada em `ARCHITECTURE.md`.
+## O que está na versão 1.1
 
-## Stack escolhida
+- Cena em primeira pessoa com os modelos enviados pelo usuário:
+  - `assets/character/Gilla_Player.glb`
+  - `assets/lobby/source/Gilla_Map_ModeLobby.glb`
+- As mãos locais são extraídas da geometria skinning do GLB do personagem; os jogadores remotos usam o modelo completo.
+- Animação procedural original de andar, dedos e boca. O GLB não possui animações ou controles de boca.
+- Modo **um analógico** e modo **dois analógicos / mãos**, com física de mãos e colisões com o lobby.
+- Na interface de dois analógicos, os-botões quadrados **Dedo 1/2/3** de cada mão ficam **acima dos analógicos**, nunca em uma aba. O estado de aberto/fechado permanece até a próxima interação.
+- Viradas esquerda/direita, ângulo configurável, sensibilidade, olhar arrastado opcional, edição e salvamento do layout.
+- Respawn seguro procurado no centro do lobby, longe de colisões e do PC.
+- Botão de voz on/off, microfone com permissão Android,Relay de áudio e lip sync procedural na boca escura, sem dentes.
+- PC do lobby com teclado virtual, setas, Enter, abas **Enter Server**, **Color** e **Config**. Os botões de andar desaparecem enquanto o menu está aberto.
+- Servidores com nome, máximo de 10 jogadores, público/privado e senha obrigatória para privados; lista pública e entrada por código.
+- Código da sala e temporizador no topo, código também no chat.
+- Logo enviado pelo usuário em `assets/logo.jpg`.
 
-- Engine: **Godot 4**
-- Primeira plataforma: **Android**
-- Multiplayer: **ENet** nativo do Godot
-- Personagem: modelo GLB com rig, sem animação original inclusa
-- Animação de andar: **procedural e original**, criada no projeto
+## Arquitetura
 
-## Como abrir e testar
-
-1. Instale o Godot 4.3 ou superior.
-2. Abra este diretório como projeto Godot.
-3. Aguarde a importação dos arquivos `.glb`.
-4. Execute a cena `res://scenes/main.tscn`.
-
-Para importar os assets pelo terminal, com o Godot instalado:
-
-```bash
-godot --headless --path . --editor --quit
+```text
+Android (Kotlin, MainActivity + WebViewAssetLoader)
+  └── cliente JavaScript (Three.js + cannon-es)
+        ├── HTTP /api/servers
+        ├── WebSocket /ws (estado, chat, voz)
+        └── Node.js server/ (salas em memória)
 ```
 
-## Assets
+O Android carrega o cliente de `https://appassets.androidplatform.net/assets/web/index.html`. O servidor Node também pode servir o cliente web e a API na mesma origem.
 
-- Logo do jogo enviado pelo usuário: `assets/logo.jpg`
-- Logo alternativo gerado: `assets/logo.png`
-- Lobby: `assets/lobby/source/Gilla_Map_ModeLobby.glb`
-- Personagem: `assets/character/Gilla_Player.glb`
-- Texturas do lobby: `assets/lobby/textures/`
+## Executar localmente
 
-O ZIP original foi descompactado e organizado nesta estrutura para o projeto Godot.
-
-## Controles do protótipo
-
-- **Um analógico:** movimento para frente, trás e lados, com animação de andar procedural.
-- **Dois analógicos:** controles independentes das mãos e locomoção baseada no deslocamento das mãos, com alternativa pelos sticks.
-- **WASD/setas e gamepad:** alternativas para teste no desktop.
-- **Config:** modo de movimento, sensibilidade, botões de virar, olhar pela tela e edição básica da posição dos botões.
-- **Mão:** painel de rotação das mãos e botões de dedos no modo de dois analógicos.
-
-## Backend de servidores
-
-O protótipo inclui uma API HTTP em `server/` para criar/listar servers, entrar por código, senha privada e limite de jogadores.
+Requisitos: Node.js 22+, JDK 17 e Android SDK 34 para gerar o APK.
 
 ```bash
-cd server
-npm test
+npm ci --prefix server
+npm ci --prefix web
+npm test --prefix server
+npm test --prefix web
+npm run build --prefix web
 npm start
 ```
 
-## Multiplayer ENet
+Abra `http://localhost:8080` em um navegador compatível com WebGL. Para testar o APK:
 
-O script `scripts/multiplayer_manager.gd` expõe `host(port)` e `join(address, port)`.
-O painel **Config** também tem os botões **Host ENet** e **Entrar ENet**.
-O transporte usa `ENetMultiplayerPeer`; a sincronização de transforms está na estrutura inicial e precisa ser integrada aos players remotos.
+```bash
+npm run build --prefix web
+node scripts/prepare-android.mjs
+# com ANDROID_HOME configurado e Gradle 8.9 instalado:
+gradle -p android :app:assembleRelease
+```
 
-## Status
+O CI executa os testes, o smoke test no Chromium, compila e assina um APK de teste e só então publica `v1.1.0`.
 
-Este é um **protótipo em construção**, não uma release pública. A compilação Android, os testes de física das mãos, a integração completa do multiplayer e a publicação da release ainda precisam ser feitos e validados.
+## endereço do servidor no Android
+
+No menu **Enter Server → Config/Enter Server**, informe a URL HTTP(S) de uma instância do `server/`. O aplicativo converte HTTP para WS e HTTPS para WSS automaticamente. Não há um servidor público escondido ou uma URL fictícia no APK; sem esse endereço, o lobby local funciona, mas a entrada multiplayer pede a configuração.
+
+Para uma instância local no emulador, use o endereço de rede acessível pelo dispositivo, não um caminho de arquivo do projeto.
+
+## Controles
+
+- **Um analógico:** analógico inferior esquerdo para andar; botões de virada no centro.
+- **Dois analógicos:** analógicos menores para as mãos; os deslocamento das mãos gera locomoção, com fallback pelos analógicos.
+- **Dedo 1/2/3:** toque alterna aberto/fechado e mantém o estado até another toque. **Abrir/Fechar** aplicam aos três dedos da mão.
+- **Olhar:** arraste a área 3D quando essa opção estiver ativa.
+- **PC:** approximate-se do computador e toque em **Usar PC** ou pressione **E**. Setas navegam, Enter seleciona, Esc fecha.
+- **Configuração:** engrenagem no topo; salvar mantém modo, sensibilidade, viradas, olhar, voz e layout.
+
+## Assets e アニメーション
+
+Os GLBs são carregados do pacote do aplicativo. As animações são geradas pelo código, não baixadas de outro jogo. A boca procedural usa somente uma peça escura; não há dentes animados.
+
+## Status de validação
+
+Os testes unitários, a validação dos GLBs, o bundle e o smoke test do CI são ejecutados antes do APK. O teste físico e de voz em um aparelho Android real ainda precisa ser feito; não considere a release como garantia de zero erros em todos os dispositivos.

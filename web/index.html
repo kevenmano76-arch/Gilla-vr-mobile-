@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#10141d" />
+  <title>Gilla VR Mobile 1.1</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="game-canvas" aria-label="Mundo 3D do Gilla VR Mobile"></canvas>
+
+    <div id="loading" class="loading-card">
+      <img src="./assets/logo.jpg" alt="Gilla VR Mobile" />
+      <h1>Carregando seu lobby</h1>
+      <p id="loading-message">Preparando modelos e controles…</p>
+      <div class="loading-bar"><span></span></div>
+    </div>
+
+    <header id="hud">
+      <div class="brand">
+        <img src="./assets/logo.jpg" alt="Gilla" />
+        <span>GILLA VR <b>1.1</b></span>
+      </div>
+      <div class="server-status" aria-live="polite">
+        <span id="server-code">OFFLINE</span>
+        <span id="timer">00:00</span>
+      </div>
+      <div class="hud-actions">
+        <button id="interact-button" class="hud-button hidden" type="button">Usar PC</button>
+        <button id="voice-button" class="hud-button" type="button" aria-pressed="false">Voz: off</button>
+        <button id="settings-button" class="icon-button" type="button" aria-label="Configuração" title="Configuração">⚙</button>
+      </div>
+    </header>
+
+    <div id="reticle" aria-hidden="true"><span></span></div>
+    <div id="interaction-hint" class="hidden">Perto do PC — toque em <b>Usar PC</b> ou pressione E</div>
+
+    <section id="walk-controls" aria-label="Controles de movimento">
+      <div id="left-cluster" class="control-cluster">
+        <div id="left-hand-controls" class="hand-controls hidden" aria-label="Dedos da mão esquerda">
+          <div class="hand-title">MÃO ESQ</div>
+          <div class="finger-grid">
+            <button class="finger-button" data-side="left" data-finger="1" aria-pressed="false">Dedo 1</button>
+            <button class="finger-button" data-side="left" data-finger="2" aria-pressed="false">Dedo 2</button>
+            <button class="finger-button" data-side="left" data-finger="3" aria-pressed="false">Dedo 3</button>
+          </div>
+          <div class="hand-actions">
+            <button data-hand-action="open" data-side="left">Abrir</button>
+            <button data-hand-action="close" data-side="left">Fechar</button>
+          </div>
+        </div>
+        <div id="left-stick" class="joystick" data-layout-key="leftStick" aria-label="Analógico de movimento">
+          <div class="joystick-ring"></div><div class="joystick-knob"></div>
+          <span class="joystick-label">ANDAR</span>
+        </div>
+      </div>
+
+      <div id="right-cluster" class="control-cluster hidden">
+        <div id="right-hand-controls" class="hand-controls" aria-label="Dedos da mão direita">
+          <div class="hand-title">MÃO DIR</div>
+          <div class="finger-grid">
+            <button class="finger-button" data-side="right" data-finger="1" aria-pressed="false">Dedo 1</button>
+            <button class="finger-button" data-side="right" data-finger="2" aria-pressed="false">Dedo 2</button>
+            <button class="finger-button" data-side="right" data-finger="3" aria-pressed="false">Dedo 3</button>
+          </div>
+          <div class="hand-actions">
+            <button data-hand-action="open" data-side="right">Abrir</button>
+            <button data-hand-action="close" data-side="right">Fechar</button>
+          </div>
+        </div>
+        <div id="right-stick" class="joystick small-joystick" data-layout-key="rightStick" aria-label="Analógico da mão direita">
+          <div class="joystick-ring"></div><div class="joystick-knob"></div>
+          <span class="joystick-label">MÃO</span>
+        </div>
+      </div>
+
+      <div id="turn-controls" class="turn-controls" data-layout-key="turnControls">
+        <button id="turn-left" type="button" aria-label="Virar à esquerda">↶ <span>Esq</span></button>
+        <button id="turn-right" type="button" aria-label="Virar à direita"><span>Dir</span> ↷</button>
+      </div>
+    </section>
+
+    <aside id="chat-panel" aria-label="Chat do servidor">
+      <div class="chat-heading"><strong>Chat</strong><span id="chat-code">OFFLINE</span></div>
+      <div id="chat-messages" aria-live="polite"></div>
+      <form id="chat-form">
+        <input id="chat-input" maxlength="240" autocomplete="off" placeholder="Mensagem" aria-label="Mensagem do chat" />
+        <button type="submit">Enviar</button>
+      </form>
+    </aside>
+
+    <section id="settings-panel" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="modal-card settings-card">
+        <div class="modal-heading">
+          <h2 id="settings-title">Configuração</h2>
+          <button id="close-settings" class="icon-button" type="button" aria-label="Fechar">×</button>
+        </div>
+        <div class="settings-grid">
+          <label>Modo de movimento
+            <select id="mode-select">
+              <option value="one">Um analógico</option>
+              <option value="two">Dois analógicos / mãos</option>
+            </select>
+          </label>
+          <label>Sensibilidade <output id="sensitivity-value">1,0</output>
+            <input id="sensitivity" type="range" min="0.3" max="2.5" step="0.1" value="1" />
+          </label>
+          <label>Ângulo da virada <output id="snap-angle-value">45°</output>
+            <input id="snap-angle" type="range" min="15" max="90" step="15" value="45" />
+          </label>
+          <label class="check-label"><input id="turn-buttons" type="checkbox" checked /> Botões de virada</label>
+          <label class="check-label"><input id="drag-look" type="checkbox" checked /> Olhar arrastando a tela</label>
+          <label class="check-label"><input id="voice-enabled" type="checkbox" /> Chat de voz</label>
+        </div>
+        <div class="settings-actions">
+          <button id="layout-edit" type="button">Editar posição dos botões</button>
+          <button id="respawn-button" type="button">Respawn seguro</button>
+          <button id="save-settings" class="primary" type="button">Salvar configurações</button>
+        </div>
+        <p id="layout-help" class="help-text hidden">Arraste os controles pela tela. Toque em Salvar para manter o layout.</p>
+      </div>
+    </section>
+
+    <section id="pc-menu" class="hidden" aria-label="Computador do lobby">
+      <div class="pc-shell">
+        <aside class="pc-tabs">
+          <div class="pc-logo">GILLA<span>OS</span></div>
+          <button class="pc-tab active" data-tab="enter" type="button">Enter Server</button>
+          <button class="pc-tab" data-tab="color" type="button">Color</button>
+          <button class="pc-tab" data-tab="config" type="button">Config</button>
+          <button id="close-pc" class="pc-close" type="button">Fechar · Esc</button>
+          <p>Setas navegam<br />Enter seleciona</p>
+        </aside>
+        <main class="pc-content">
+          <div class="pc-content-heading">
+            <h2 id="pc-title">Enter Server</h2>
+            <span>PC do lobby</span>
+          </div>
+          <div id="pc-tab-content"></div>
+        </main>
+      </div>
+      <div id="virtual-keyboard" aria-label="Teclado virtual"></div>
+    </section>
+
+    <div id="toast" role="status" aria-live="polite"></div>
+    <div id="rotate-hint">Gire o celular na horizontal para jogar.</div>
+  </div>
+  <!-- GAME_SCRIPT -->
+</body>
+</html>

@@ -1,5 +1,19 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import http from 'node:http';
 import { GameServerStore, StoreError } from './store.js';
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.glb': 'model/gltf-binary',
+  '.svg': 'image/svg+xml',
+};
 
 function sendJson(response, status, payload) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -22,7 +36,30 @@ async function readJson(request) {
   }
 }
 
-export function createApiServer(store = new GameServerStore()) {
+function serveStatic(request, response, root, pathname) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') return false;
+  let decoded;
+  try { decoded = decodeURIComponent(pathname); } catch { return false; }
+  const relative = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+  const filename = path.resolve(root, relative);
+  if (!filename.startsWith(`${path.resolve(root)}${path.sep}`) && filename !== path.resolve(root, 'index.html')) {
+    sendJson(response, 403, { error: 'Caminho inválido.' });
+    return true;
+  }
+  let stat;
+  try { stat = fs.statSync(filename); } catch { return false; }
+  if (!stat.isFile()) return false;
+  response.writeHead(200, {
+    'Content-Type': MIME_TYPES[path.extname(filename).toLowerCase()] || 'application/octet-stream',
+    'Content-Length': stat.size,
+    'Cache-Control': path.extname(filename) === '.html' ? 'no-cache' : 'public, max-age=300',
+  });
+  if (request.method === 'HEAD') response.end();
+  else fs.createReadStream(filename).pipe(response);
+  return true;
+}
+
+export function createApiServer(store = new GameServerStore(), { staticRoot = null } = {}) {
   return http.createServer(async (request, response) => {
     response.setHeader('Access-Control-Allow-Origin', '*');
     response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
@@ -35,6 +72,7 @@ export function createApiServer(store = new GameServerStore()) {
 
     try {
       const url = new URL(request.url, 'http://localhost');
+      if (staticRoot && serveStatic(request, response, staticRoot, url.pathname)) return;
       const parts = url.pathname.split('/').filter(Boolean);
 
       if (request.method === 'GET' && url.pathname === '/api/health') {

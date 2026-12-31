@@ -1,8 +1,17 @@
 .godot/
 .export/
 build/
+node_modules/
 server/node_modules/
+web/node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/
 server/.env
+android/.gradle/
+android/app/build/
+android/app/src/main/assets/web/
+android/local.properties
 android/*.keystore
 *.tmp
 .DS_Store

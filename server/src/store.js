@@ -149,6 +149,12 @@ export class GameServerStore {
     return { server: serverDTO(server) };
   }
 
+  authorizePlayer(code, playerId, token) {
+    const server = this._getServer(code);
+    const player = this._authorize(server, playerId, token);
+    return { server, player };
+  }
+
   _getServer(code) {
     const normalized = String(code || '').trim().toUpperCase();
     const server = this.servers.get(normalized);

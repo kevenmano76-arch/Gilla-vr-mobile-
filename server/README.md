@@ -1,32 +1,21 @@
-# Backend de servidores — protótipo
+# Servidor Gilla 1.1
 
-Backend HTTP sem dependências externas para o protótipo Godot/ENet.
-
-## Executar
+Node.js em memória, sem banco de dados.
 
 ```bash
-cd server
+npm ci
+npm test
 npm start
 ```
 
-A API escuta em `0.0.0.0:8080` por padrão. Use a variável `PORT` para trocar a porta.
-
-## Testes
-
-```bash
-cd server
-npm test
-```
-
-## Rotas
-
 - `GET /api/health`
-- `GET /api/servers` — lista servers públicos.
-- `POST /api/servers` — cria server; recebe `name`, `maxPlayers`, `isPrivate`, `password` e `hostName`.
-- `GET /api/servers/:code` — detalhes públicos de um server.
-- `POST /api/servers/:code/join` — entra com `playerName` e, se privado, `password`.
-- `POST /api/servers/:code/leave` — sai com `playerId` e `token`.
-- `POST /api/servers/:code/start` — inicia a partida como host.
+- `GET|POST /api/servers`
+- `GET /api/servers/:code`
+- `POST /api/servers/:code/join`
+- `POST /api/servers/:code/leave`
+- `POST /api/servers/:code/start`
+- `WS /ws`
 
-Os servers privados não aparecem na lista pública; precisam do código e da senha.
-Os tokens e senhas ficam somente em memória neste protótipo. Para produção, será necessário persistir os dados, adicionar rate limiting e integrar a autenticação ao cliente do jogo.
+O mesmo processo serve `web/dist` quando ele existe. Salas têm no máximo 10 jogadores; privadas exigem senha no create e no join. Tokens e hashes de senha não são retornados nas listas.
+
+O WebSocket recebe `authenticate`, `state`, `chat`, `voice` e binary PCM. O cliente Android informa a URL desta instância no menu **Enter Server**.

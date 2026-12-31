@@ -1,35 +1,34 @@
-# Arquitetura alvo do Gilla VR Mobile
+# Arquitetura do Gilla VR Mobile 1.1
 
-## Decisão recomendada
+## Stack atual
 
-Para o escopo completo — multiplayer, chat de voz, lobby interativo, servidores públicos/privados e release Android — a arquitetura alvo recomendada é:
+- **Android:** Kotlin, `MainActivity`, WebView e `WebViewAssetLoader`.
+- **Cliente 3D:** JavaScript, Three.js e cannon-es.
+- **Servidor:** Node.js, HTTP para matchmaking e WebSocket para estado, chat e áudio.
+- **Modelos:** os GLB fornecidos pelo usuário, com geometria e skeleton preservados.
+- **Sem Godot:** os arquivos e presets Godot foram removidos desta reescrita.
 
-- **Engine:** Unity
-- **Multiplayer e matchmaking:** Photon Fusion
-- **Chat de voz:** Photon Voice
-- **Plataforma inicial:** Android; Meta Quest como alvo posterior
+## Fluxo
 
-A alternativa de manter Godot + ENet + uma solução de voz open source exige mais integração, um relay/servidor dedicado e mais testes. O protótipo Godot criado até agora será preservado como referência durante a avaliação da migração.
+1. O Android carrega o bundle local em uma origem segura `appassets.androidplatform.net`.
+2. O cliente carrega `Gilla_Player.glb` e `Gilla_Map_ModeLobby.glb`.
+3. O lobby é normalizado, centralizado e receives colliders estáticos.
+4. O jogador usa uma cápsula composta por esferas; as mãos usam corpos esféricos com spring e colisão contra o mundo.
+5. As mãos locais são recortadas da malha skinning do GLB pelo peso dos ossos das mãos. Isso evita placeholders esféricos.
+6. O WebSocket autentica com código, playerId e token retornados pelo HTTP. Estado, chat, nível de voz e PCM são relayados para a sala.
+7. O microfone é solicitado pelo Kotlin e capturado pelo JavaScript. A energia RMS gera o lip sync procedural da boca escura.
 
-## Requisitos registrados
+## Requisitos implementados
 
-- Botão para ligar/desligar o chat de voz.
-- Detecção de microfone por atividade de voz e animação procedural da boca.
-- PC interativo no lobby com teclado virtual e menu.
-- Navegação por setas, Enter e abas laterais.
-- Criação de servidor com nome, máximo de 10 jogadores, público ou privado e senha.
-- Lista de servidores e entrada por código.
-- Código do servidor visível na interface.
-- Configurações de movimento, sensibilidade, layout dos botões e cor do personagem.
+- Um e dois analógicos, fizik das mãos, colisão, viradas, sensibilidade, olhar arrastado e layout salvo.
+- Controles de dedos acima dos analógicos e visíveis somente no modo de dois analógicos.
+- Respawn seguro, PC interativo, teclado virtual, setas/Enter e abas Enter Server/Color/Config.
+- Servidores públicos/privados, senha obrigatória, máximo de 10 e entrada por código.
+- Código/temporizador no topo e código no chat; voz on/off e lip sync sem dentes.
 
-## Cuidados técnicos
+## Limites explícitos
 
-- O microfone exige permissão da plataforma e tratamento de privacidade.
-- O servidor deve validar entrada, senha, capacidade e estado da sala.
-- Credenciais e segredos não devem ser commitados no repositório.
-- A animação da boca será procedural porque o GLB enviado não possui controls de boca ou morph targets.
-- A release só será publicada depois de compilar, testar e revisar a arquitetura.
-
-## Status
-
-Arquitetura recomendada registrada. A migração para Unity e a integração com Photon ainda não foram concluídas. Nenhuma release pública foi publicada.
+- O servidor de salas é em memória e precisa ser hospedado para multiplayer entre dispositivos.
+- O APK de CI usa uma chave temporária de teste; não é uma assinatura de produção.
+- Física, microfone, WebRTC/PCM e duas instâncias reais ainda devem ser validados em dispositivo Android.
+- Meta Quest é um alvo posterior; esta versão é Android/mobile.
