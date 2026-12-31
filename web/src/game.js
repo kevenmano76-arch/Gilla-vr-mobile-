@@ -912,7 +912,13 @@ export class GillaGame {
     this.stepPhysics(delta);
     this.updateLocalAvatar(delta);
     for (const remote of this.remotePlayers.values()) this.animateRemote(remote, delta);
-    this.pcNear = this.playerBody && cannonToThree(this.playerBody.position).distanceTo(this.computerPosition) < 3.2;
+    if (this.playerBody) {
+      const playerPosition = cannonToThree(this.playerBody.position);
+      this.pcNear = Math.hypot(
+        playerPosition.x - this.computerPosition.x,
+        playerPosition.z - this.computerPosition.z,
+      ) < 4.5;
+    }
     this.callbacks.onPCProximity?.(this.pcNear);
     this.sendNetworkState(time);
     this.callbacks.onTimer?.(Math.floor((Date.now() - this.startedAt) / 1000));

@@ -24,7 +24,7 @@ test('URL do servidor aceita HTTP e WebSocket', () => {
   assert.equal(normalizeServerUrl('wss://example.com'), 'wss://example.com');
 });
 
-test('navegação circularignora elementos desabilitados', () => {
+test('navegação circular ignora elementos desabilitados', () => {
   const first = { disabled: false, offsetParent: {} };
   const second = { disabled: false, offsetParent: {} };
   assert.equal(nextNavigationElement([first, second], first, 1), second);

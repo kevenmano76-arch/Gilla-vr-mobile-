@@ -129,6 +129,14 @@ function closeSettings() {
   updateModeUI();
 }
 
+async function toggleVoice() {
+  const enabled = await voice.toggle();
+  settings.voiceEnabled = enabled;
+  saveSettings(settings);
+  updateVoiceButton();
+  if (enabled && !network.connected) toast('Microfone pronto. Entre em uma sala para falar com outros jogadores.');
+}
+
 function openPC() {
   if (!game?.ready || pcMenu?.isOpen) return;
   pcMenu.open();
@@ -271,12 +279,9 @@ function setupUI() {
   byId('turn-left').addEventListener('click', () => game?.snapTurn(-1));
   byId('turn-right').addEventListener('click', () => game?.snapTurn(1));
   byId('interact-button').addEventListener('click', openPC);
-  byId('voice-button').addEventListener('click', async () => {
-    const enabled = await voice.toggle();
-    settings.voiceEnabled = enabled;
-    saveSettings(settings);
-    updateVoiceButton();
-    if (enabled && !network.connected) toast('Microfone pronto. Entre em uma sala para falar com outros jogadores.');
+  byId('voice-button').addEventListener('click', toggleVoice);
+  byId('voice-enabled').addEventListener('change', async (event) => {
+    if (event.target.checked !== Boolean(voice?.enabled)) await toggleVoice();
   });
   byId('chat-form').addEventListener('submit', (event) => {
     event.preventDefault();
@@ -333,7 +338,11 @@ async function boot() {
         saveSettings(settings);
         game?.setColor(color);
       },
-      onSettings: (next) => applySettings(next),
+      onSettings: (next) => {
+        const wantsVoice = Boolean(next.voiceEnabled);
+        applySettings(next);
+        if (wantsVoice !== Boolean(voice?.enabled)) toggleVoice();
+      },
       onLayout: () => {
         pcMenu.close();
         openSettings();
