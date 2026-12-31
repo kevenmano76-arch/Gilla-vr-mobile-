@@ -330,7 +330,8 @@ export class GillaGame {
       mesh.updateWorldMatrix(true, false);
       const center = localBox.getCenter(new THREE.Vector3()).applyMatrix4(mesh.matrixWorld);
       const scale = mesh.getWorldScale(new THREE.Vector3());
-      const half = localBox.getSize(new THREE.Vector3()).multiply(scale).abs().multiplyScalar(0.5);
+      const half = localBox.getSize(new THREE.Vector3()).multiply(scale).multiplyScalar(0.5);
+      half.set(Math.abs(half.x), Math.abs(half.y), Math.abs(half.z));
       half.x = Math.max(0.012, half.x);
       half.y = Math.max(0.012, half.y);
       half.z = Math.max(0.012, half.z);
