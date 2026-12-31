@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   android:
@@ -82,6 +83,22 @@ jobs:
             exit "$status"
           fi
           test -s build/gilla-vr-mobile.apk
+
+      - name: Report export failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Build run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo '```text'
+            cat build/export.log 2>/dev/null || true
+            echo '```'
+          } > /tmp/gilla-build-error.md
+          gh issue create \
+            --repo "${{ github.repository }}" \
+            --title "CI diagnostics ${{ github.run_id }}" \
+            --body-file /tmp/gilla-build-error.md
 
       - name: Upload build diagnostics
         if: always()
