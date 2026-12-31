@@ -1,22 +1,22 @@
-# Gilla VR Mobile 1.1
+# Gilla VR Mobile 1.2
 
-Reescrita do fangame multiplayer mobile em **Kotlin para Android + JavaScript**. A implementação atual não usa Godot, Unity, Photon ou Mirror.
+Reescrita do fangame multiplayer mobile em **Kotlin para Android + JavaScript**, com **Three.js** e **cannon-es**. A implementação não usa Godot, Unity, Photon ou Mirror.
 
-## Versão 1.1
+## Versão 1.2
 
-- Cena em primeira pessoa com os modelos enviados pelo usuário:
+- Cena em primeira pessoa com os modelos fornecidos pelo usuário:
   - `assets/character/Gilla_Player.glb`
   - `assets/lobby/source/Gilla_Map_ModeLobby.glb`
-- As mãos locais são extraídas da geometria skinning do GLB do personagem. Os jogadores remotos usam o modelo completo.
-- Animação procedural original de andar, dedos e boca. O GLB não possui animações ou controles de boca.
-- Modo **um analógico** e modo **dois analógicos / mãos**, com física e colisão das mãos contra o lobby.
-- No modo de dois analógicos, os botões quadrados **Dedo 1/2/3** de cada mão ficam **acima dos analógicos**, não em uma aba. O estado aberto/fechado permanece até a próxima interação.
-- Viradas esquerda/direita, ângulo configurável, sensibilidade, olhar arrastado opcional, edição e salvamento do layout.
-- Respawn seguro procurado no centro do lobby, longe de colisões e do PC.
-- Botão de voz on/off, permissão de microfone no Android, relay de áudio e lip sync procedural na boca escura, sem dentes.
-- PC do lobby com teclado virtual, setas, Enter e abas **Enter Server**, **Color** e **Config**. Os botões de andar desaparecem enquanto o menu está aberto.
-- Servidores com nome, máximo de 10 jogadores, público/privado e senha obrigatória para privados; lista pública e entrada por código.
-- Código da sala e temporizador no topo; o código também aparece no chat.
+- Spawn seguro no **nível do chão do lobby**, sem aceitar o topo do teto como ponto de nascimento. Malhas arquitetônicas grandes usam colliders de triângulos em vez de caixas gigante que bloqueiam o ambiente.
+- Andar usable no modo **um analógico** e no modo **dois analógicos / mãos**, com fallback pelos analógicos e controle de teclado.
+- No modo de duas mãos, o contato da mão com o chão gera um **impulso para frente proporcional à força aplicada**. O empurrão para baixo não é confundido com andar para trás.
+- Mãos e braços locais são extraídos da geometria skinning do GLB enviado; o modelo original é mantido como fallback, sem substituir o personagem por placeholders.
+- Animação procedural original de andar, braços, dedos e boca. O GLB não possui animações ou controles de boca.
+- Botões **Dedo 1/2/3** acima dos analógicos, com estado aberto/fechado e botões Abrir/Fechar. Toques nos botões não são interceptados pelo arraste do layout.
+- Edição de posição dos clusters de controle com **Salvar layout** e **Cancelar**, preservando posições já salvas.
+- **Config → Luminosidade**: controle deslizante e botão **Aumentar luminosidade**, aplicados imediatamente.
+- **Config → Dono (temporário)**: modo de inspeção com voo e noclip. O analógico segue a direção do olhar; no teclado, Space sobe e Shift/C desce. Desativar restaura a física e faz respawn seguro. Este botão será removido depois da inspeção.
+- PC do lobby, servidores públicos/privados, chat, voz e lip sync procedural preservados.
 - Logo enviado pelo usuário em `assets/logo.jpg`.
 
 ## Arquitetura
@@ -53,7 +53,7 @@ node scripts/prepare-android.mjs
 gradle -p android :app:assembleRelease
 ```
 
-O CI executa os testes unitários, valida os GLBs, faz o smoke test no Chromium, compila e assina um APK de teste e só então publica `v1.1.0`.
+O CI executa os testes unitários, valida os GLBs, executa os smoke tests no Chromium, compila e assina um APK de teste e só então publica `v1.2.0`.
 
 ## Endereço do servidor no Android
 
@@ -62,16 +62,17 @@ No menu **Enter Server**, informe a URL HTTP(S) de uma instância do `server/`. 
 ## Controles
 
 - **Um analógico:** analógico inferior esquerdo para andar; botões de virada no centro.
-- **Dois analógicos:** analógicos menores para as mãos; o deslocamento das mãos gera locomoção, com fallback pelos analógicos.
+- **Dois analógicos:** cada analógico move uma mão. Alcance para frente/para cima e deflexão horizontal fornecem locomoção de fallback; empurrar uma mão para baixo no chão gera impulso para frente conforme a força.
 - **Dedo 1/2/3:** toque alterna aberto/fechado e mantém o estado até outro toque. **Abrir/Fechar** aplicam aos três dedos da mão.
 - **Olhar:** arraste a área 3D quando essa opção estiver ativa.
 - **PC:** aproxime-se do computador e toque em **Usar PC** ou pressione **E**. Setas navegam, Enter seleciona e Esc fecha.
-- **Configuração:** engrenagem no topo; salvar mantém modo, sensibilidade, viradas, olhar, voz e layout.
+- **Configuração:** engrenagem no topo; salvar mantém modo, sensibilidade, viradas, olhar, voz, luminosidade e layout.
+- **Dono temporário:** ative em Config, olhe para cima/baixo e use o analógico para voar; Space/Shift/C no teclado também sobem/descem. Desative para voltar ao modo normal.
 
 ## Assets e animação
 
-Os GLBs são carregados do pacote do aplicativo. As animações são geradas pelo código, não copiadas de outro jogo. A boca procedural usa somente uma peça escura; não há dentes animados.
+Os GLBs são carregados do pacote do aplicativo. As animações são geradas pelo código, não copiadas de outro jogo. Mãos e braços usam a geometria e o skeleton do modelo enviado. A boca procedural usa somente uma peça escura; não há dentes animados.
 
 ## Validação
 
-Os testes unitários, a validação dos GLBs, o bundle e os smoke tests do CI são executados antes do APK. Os testes cobrem carregamento da cena, alternância de controles, dedos, cor com Enter, criação de sala e chat. Física, microfone e dois clientes em um aparelho Android real ainda precisam ser validados; a release não é garantia de zero erros em todos os dispositivos.
+Os testes locais de servidor (5/5) e de lógica/GLB (9/9), o bundle web e a preparação dos assets Android foram executados. Os testes de navegador cobrindo spawn, movimento, mão, Config, layout e Dono foram adicionados ao CI. **A compilação Android, os testes em Chromium e a release só devem ser considerados concluídos após o resultado real do CI.** Física, microfone e teste com dois dispositivos Android reais ainda exigem validação; esta versão não afirma zero erros em todos os dispositivos.

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#10141d" />
-  <title>Gilla VR Mobile 1.1</title>
+  <title>Gilla VR Mobile 1.2</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -21,7 +21,7 @@
     <header id="hud">
       <div class="brand">
         <img src="./assets/logo.jpg" alt="Gilla" />
-        <span>GILLA VR <b>1.1</b></span>
+        <span>GILLA VR <b>1.2</b></span>
       </div>
       <div class="server-status" aria-live="polite">
         <span id="server-code">OFFLINE</span>
@@ -38,7 +38,7 @@
     <div id="interaction-hint" class="hidden">Perto do PC — toque em <b>Usar PC</b> ou pressione E</div>
 
     <section id="walk-controls" aria-label="Controles de movimento">
-      <div id="left-cluster" class="control-cluster">
+      <div id="left-cluster" class="control-cluster" data-layout-key="leftStick">
         <div id="left-hand-controls" class="hand-controls hidden" aria-label="Dedos da mão esquerda">
           <div class="hand-title">MÃO ESQ</div>
           <div class="finger-grid">
@@ -51,13 +51,13 @@
             <button data-hand-action="close" data-side="left">Fechar</button>
           </div>
         </div>
-        <div id="left-stick" class="joystick" data-layout-key="leftStick" aria-label="Analógico de movimento">
+        <div id="left-stick" class="joystick" aria-label="Analógico de movimento">
           <div class="joystick-ring"></div><div class="joystick-knob"></div>
           <span class="joystick-label">ANDAR</span>
         </div>
       </div>
 
-      <div id="right-cluster" class="control-cluster hidden">
+      <div id="right-cluster" class="control-cluster hidden" data-layout-key="rightStick">
         <div id="right-hand-controls" class="hand-controls" aria-label="Dedos da mão direita">
           <div class="hand-title">MÃO DIR</div>
           <div class="finger-grid">
@@ -70,7 +70,7 @@
             <button data-hand-action="close" data-side="right">Fechar</button>
           </div>
         </div>
-        <div id="right-stick" class="joystick small-joystick" data-layout-key="rightStick" aria-label="Analógico da mão direita">
+        <div id="right-stick" class="joystick small-joystick" aria-label="Analógico da mão direita">
           <div class="joystick-ring"></div><div class="joystick-knob"></div>
           <span class="joystick-label">MÃO</span>
         </div>
@@ -110,17 +110,28 @@
           <label>Ângulo da virada <output id="snap-angle-value">45°</output>
             <input id="snap-angle" type="range" min="15" max="90" step="15" value="45" />
           </label>
+          <label>Luminosidade <output id="brightness-value">1,0</output>
+            <input id="brightness" type="range" min="0.5" max="2" step="0.1" value="1" />
+          </label>
           <label class="check-label"><input id="turn-buttons" type="checkbox" checked /> Botões de virada</label>
           <label class="check-label"><input id="drag-look" type="checkbox" checked /> Olhar arrastando a tela</label>
           <label class="check-label"><input id="voice-enabled" type="checkbox" /> Chat de voz</label>
         </div>
         <div class="settings-actions">
           <button id="layout-edit" type="button">Editar posição dos botões</button>
+          <button id="increase-brightness" type="button">Aumentar luminosidade</button>
+          <button id="owner-button" class="temporary-owner" type="button" title="Botão temporário; será removido">Dono (temporário)</button>
           <button id="respawn-button" type="button">Respawn seguro</button>
           <button id="save-settings" class="primary" type="button">Salvar configurações</button>
         </div>
         <p id="layout-help" class="help-text hidden">Arraste os controles pela tela. Toque em Salvar para manter o layout.</p>
       </div>
+    </section>
+
+    <section id="layout-toolbar" class="hidden" aria-label="Edição de layout">
+      <span>Arraste os controles pela tela</span>
+      <button id="save-layout" class="primary" type="button">Salvar layout</button>
+      <button id="cancel-layout" type="button">Cancelar</button>
     </section>
 
     <section id="pc-menu" class="hidden" aria-label="Computador do lobby">

@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { extractHandGeometry } from '../src/game.js';
+import * as CANNON from 'cannon-es';
+import { extractHandGeometry, GillaGame } from '../src/game.js';
+import { sanitizeSettings } from '../src/settings.js';
 
 async function parseGlbWithoutTextures(filename) {
   const data = fs.readFileSync(filename);
@@ -49,6 +51,14 @@ test('o GLB enviado contém geometria e ossos das mãos', async () => {
   assert.ok(geometry.attributes.position.count > 100);
   assert.ok(geometry.index.count > 300);
   assert.ok(source.skeleton.bones.some((bone) => bone.name === 'hand_L_09'));
+  for (const bones of [
+    ['upperarm_L_07', 'lowerarm_L_08'],
+    ['upperarm_R_020', 'lowerarm_R_021'],
+  ]) {
+    const arms = extractHandGeometry(source, bones);
+    assert.ok(arms, `Geometria dos braços deve existir: ${bones.join(', ')}`);
+    assert.ok(arms.attributes.position.count > 100);
+  }
 });
 
 test('o GLB do lobby contém o computador interativo', async () => {
@@ -61,4 +71,44 @@ test('o GLB do lobby contém o computador interativo', async () => {
   });
   assert.equal(computer, true);
   assert.ok(meshes > 100);
+});
+
+test('spawn e movimento usam o lobby real nos dois modos', async () => {
+  const gltf = await parseGlbWithoutTextures(new URL('../../assets/lobby/source/Gilla_Map_ModeLobby.glb', import.meta.url).pathname);
+  const game = new GillaGame({ canvas: {}, network: { handlers: {} }, settings: sanitizeSettings() });
+  game.lobby = gltf.scene;
+  game.world = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) });
+  game.world.broadphase = new CANNON.SAPBroadphase(game.world);
+  game.world.solver.iterations = 12;
+  game.world.defaultContactMaterial.friction = 0;
+  game.world.defaultContactMaterial.restitution = 0;
+  game.prepareLobby();
+  game.buildColliders();
+  game.respawnPoint = game.findSafeRespawn();
+  assert.ok(game.respawnPoint.y < 1, 'spawn não pode estar no topo do lobby');
+  assert.ok(game.isSpawnClear(game.respawnPoint));
+  game.createPlayer();
+  for (let frame = 0; frame < 60; frame += 1) {
+    game.updatePlayerVelocity(1 / 60);
+    game.world.step(1 / 60);
+  }
+  const oneStart = game.playerBody.position.z;
+  game.mode = 'one';
+  game.setMoveInput('left', { x: 0, y: -1 });
+  for (let frame = 0; frame < 20; frame += 1) {
+    game.updatePlayerVelocity(1 / 60);
+    game.world.step(1 / 60);
+  }
+  assert.ok(game.playerBody.position.z < oneStart - 0.05, 'modo um deve andar para frente');
+
+  game.respawn();
+  game.mode = 'two';
+  game.setMoveInput('left', { x: 0, y: -1 });
+  game.setMoveInput('right', { x: 0, y: -1 });
+  const twoStart = game.playerBody.position.z;
+  for (let frame = 0; frame < 20; frame += 1) {
+    game.updatePlayerVelocity(1 / 60);
+    game.world.step(1 / 60);
+  }
+  assert.ok(game.playerBody.position.z < twoStart - 0.05, 'modo dois deve andar para frente');
 });

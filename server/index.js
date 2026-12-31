@@ -12,6 +12,6 @@ attachRealtime(server, store);
 
 const port = Number(process.env.PORT || 8080);
 server.listen(port, '0.0.0.0', () => {
-  console.log(`Gilla 1.1 listening on 0.0.0.0:${port}`);
+  console.log(`Gilla 1.2 listening on 0.0.0.0:${port}`);
   console.log(`Web client: http://localhost:${port}/`);
 });

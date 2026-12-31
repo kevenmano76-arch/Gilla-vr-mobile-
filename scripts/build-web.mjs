@@ -31,5 +31,5 @@ await fs.mkdir(path.join(dist, 'models'), { recursive: true });
 await fs.copyFile(path.join(root, 'assets/logo.jpg'), path.join(dist, 'assets/logo.jpg'));
 await fs.copyFile(path.join(root, 'assets/character/Gilla_Player.glb'), path.join(dist, 'models/Gilla_Player.glb'));
 await fs.copyFile(path.join(root, 'assets/lobby/source/Gilla_Map_ModeLobby.glb'), path.join(dist, 'models/Gilla_Map_ModeLobby.glb'));
-await fs.writeFile(path.join(dist, 'build-info.json'), JSON.stringify({ name: 'Gilla VR Mobile', version: '1.1', stack: 'Kotlin Android + JavaScript' }, null, 2));
+await fs.writeFile(path.join(dist, 'build-info.json'), JSON.stringify({ name: 'Gilla VR Mobile', version: '1.2', stack: 'Kotlin Android + JavaScript' }, null, 2));
 console.log(`Web build ready: ${path.relative(root, dist)}`);

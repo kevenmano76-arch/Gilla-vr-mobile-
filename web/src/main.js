@@ -15,6 +15,7 @@ let leftJoystick;
 let rightJoystick;
 let settingsOpen = false;
 let layoutEditing = false;
+let layoutBackup = null;
 let currentServer = null;
 let currentPlayer = null;
 let toastTimer;
@@ -57,16 +58,26 @@ function updateVoiceButton() {
   byId('voice-enabled').checked = enabled;
 }
 
+function syncMenuState() {
+  game?.setMenuOpen(settingsOpen || layoutEditing || Boolean(pcMenu?.isOpen));
+}
+
 function updateModeUI() {
   const two = settings.mode === 'two';
+  const modal = settingsOpen || Boolean(pcMenu?.isOpen);
   byId('right-cluster').classList.toggle('hidden', !two);
   byId('left-hand-controls').classList.toggle('hidden', !two);
   byId('right-hand-controls').classList.toggle('hidden', !two);
   byId('left-stick').classList.toggle('small-joystick', two);
-  byId('turn-controls').classList.toggle('hidden', !settings.turnButtons || pcMenu?.isOpen);
+  byId('turn-controls').classList.toggle('hidden', !settings.turnButtons || modal);
   byId('walk-controls').classList.toggle('hidden', Boolean(pcMenu?.isOpen));
-  leftJoystick?.setEnabled(!layoutEditing && !settingsOpen && !pcMenu?.isOpen);
-  rightJoystick?.setEnabled(two && !layoutEditing && !settingsOpen && !pcMenu?.isOpen);
+  byId('layout-toolbar').classList.toggle('hidden', !layoutEditing);
+  document.body.classList.toggle('layout-editing', layoutEditing);
+  leftJoystick?.setEnabled(!layoutEditing && !modal);
+  rightJoystick?.setEnabled(two && !layoutEditing && !modal);
+  document.querySelectorAll('.finger-button, [data-hand-action]').forEach((button) => {
+    button.disabled = !two || layoutEditing || modal;
+  });
 }
 
 function applyLayout() {
@@ -84,6 +95,7 @@ function syncSettingsFromForm() {
     mode: byId('mode-select').value,
     sensitivity: Number(byId('sensitivity').value),
     snapAngle: Number(byId('snap-angle').value),
+    brightness: Number(byId('brightness').value),
     turnButtons: byId('turn-buttons').checked,
     dragLook: byId('drag-look').checked,
     playerName: settings.playerName,
@@ -104,6 +116,10 @@ function applySettings(next, { persist = true } = {}) {
   byId('sensitivity-value').value = settings.sensitivity.toFixed(1).replace('.', ',');
   byId('snap-angle').value = settings.snapAngle;
   byId('snap-angle-value').value = `${settings.snapAngle}°`;
+  byId('brightness').value = settings.brightness;
+  byId('brightness-value').value = settings.brightness.toFixed(1).replace('.', ',');
+  byId('owner-button').textContent = settings.ownerMode ? 'Dono: on (temporário)' : 'Dono (temporário)';
+  byId('owner-button').setAttribute('aria-pressed', String(settings.ownerMode));
   byId('turn-buttons').checked = settings.turnButtons;
   byId('drag-look').checked = settings.dragLook;
   byId('voice-enabled').checked = voice?.enabled || false;
@@ -111,21 +127,48 @@ function applySettings(next, { persist = true } = {}) {
   updateModeUI();
 }
 
+function startLayoutEditing() {
+  if (layoutEditing) return;
+  if (pcMenu?.isOpen) pcMenu.close();
+  layoutBackup = JSON.parse(JSON.stringify(settings.layout));
+  layoutEditing = true;
+  settingsOpen = false;
+  byId('settings-panel').classList.add('hidden');
+  byId('layout-help').classList.add('hidden');
+  syncMenuState();
+  updateModeUI();
+}
+
+function finishLayoutEditing(save) {
+  if (!layoutEditing) return;
+  if (!save && layoutBackup) settings.layout = layoutBackup;
+  layoutBackup = null;
+  layoutEditing = false;
+  byId('layout-help').classList.add('hidden');
+  byId('layout-edit').textContent = 'Editar posição dos botões';
+  if (save) applySettings(settings);
+  else applyLayout();
+  syncMenuState();
+  updateModeUI();
+}
+
 function openSettings() {
+  if (layoutEditing) finishLayoutEditing(false);
+  if (pcMenu?.isOpen) pcMenu.close();
   settingsOpen = true;
   byId('settings-panel').classList.remove('hidden');
-  game?.setMenuOpen(true);
+  syncMenuState();
   updateModeUI();
   byId('mode-select').focus();
 }
 
 function closeSettings() {
+  if (layoutEditing) finishLayoutEditing(false);
   settingsOpen = false;
-  layoutEditing = false;
   byId('settings-panel').classList.add('hidden');
   byId('layout-help').classList.add('hidden');
   byId('layout-edit').textContent = 'Editar posição dos botões';
-  game?.setMenuOpen(Boolean(pcMenu?.isOpen));
+  syncMenuState();
   updateModeUI();
 }
 
@@ -169,58 +212,76 @@ function setupJoysticks() {
 }
 
 function setupFingerButtons() {
+  const canUseControls = () => game && settings.mode === 'two' && !layoutEditing && !settingsOpen && !pcMenu?.isOpen;
   const refresh = (side) => {
     document.querySelectorAll(`.finger-button[data-side="${side}"]`).forEach((button) => {
       const normalized = side === 'left' ? 'L' : 'R';
-      button.setAttribute('aria-pressed', String(Boolean(game?.fingerState[normalized][button.dataset.finger])));
+      button.setAttribute('aria-pressed', String(Boolean(game?.fingerState?.[normalized]?.[button.dataset.finger])));
     });
   };
-  document.querySelectorAll('.finger-button').forEach((button) => {
-    button.addEventListener('click', () => {
-      if (!game || settings.mode !== 'two') return;
-      const side = button.dataset.side;
+  const activate = (button) => {
+    if (!canUseControls() || button.disabled) return;
+    const side = button.dataset.side;
+    if (button.classList.contains('finger-button')) {
       const finger = Number(button.dataset.finger);
       const closed = button.getAttribute('aria-pressed') !== 'true';
       game.setFinger(side, finger, closed);
       button.setAttribute('aria-pressed', String(closed));
-      refresh(side);
-    });
-  });
-  document.querySelectorAll('[data-hand-action]').forEach((button) => {
-    button.addEventListener('click', () => {
-      if (!game || settings.mode !== 'two') return;
-      const side = button.dataset.side;
+    } else {
       game.setHandAction(side, button.dataset.handAction);
-      refresh(side);
+    }
+    refresh(side);
+  };
+  document.querySelectorAll('.finger-button, [data-hand-action]').forEach((button) => {
+    // Do not let the cluster/layout gesture or the canvas look handler steal
+    // the touch. Click remains the keyboard and accessibility path as well.
+    button.addEventListener('pointerdown', (event) => event.stopPropagation());
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      activate(button);
     });
   });
 }
 
 function setupLayoutDragging() {
   document.querySelectorAll('[data-layout-key]').forEach((element) => {
+    const key = element.dataset.layoutKey;
     let drag = null;
     element.addEventListener('pointerdown', (event) => {
-      if (!layoutEditing) return;
+      if (!layoutEditing || event.target.closest('button, input, select')) return;
       event.preventDefault();
       event.stopPropagation();
-      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: parseFloat(element.style.left) || 0, top: parseFloat(element.style.top) || 0 };
+      const value = settings.layout[key] || { x: 0.5, y: 0.5 };
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: value.x * 100, top: value.y * 100 };
+      element.classList.add('dragging');
       element.setPointerCapture?.(event.pointerId);
     });
     element.addEventListener('pointermove', (event) => {
       if (!drag || drag.id !== event.pointerId) return;
       event.preventDefault();
       const rect = byId('app').getBoundingClientRect();
-      const left = Math.max(2, Math.min(95, drag.left + ((event.clientX - drag.x) / rect.width) * 100));
-      const top = Math.max(5, Math.min(95, drag.top + ((event.clientY - drag.y) / rect.height) * 100));
+      const controlRect = element.getBoundingClientRect();
+      const centered = key === 'turnControls';
+      const widthPercent = (controlRect.width / Math.max(1, rect.width)) * 100;
+      const heightPercent = (controlRect.height / Math.max(1, rect.height)) * 100;
+      const minX = centered ? widthPercent / 2 + 1 : 1;
+      const maxX = centered ? 99 - widthPercent / 2 : 99 - widthPercent;
+      const minY = Math.min(90, heightPercent + 2);
+      const left = Math.max(minX, Math.min(maxX, drag.left + ((event.clientX - drag.x) / rect.width) * 100));
+      const top = Math.max(minY, Math.min(98, drag.top + ((event.clientY - drag.y) / rect.height) * 100));
       element.style.left = `${left}%`;
       element.style.top = `${top}%`;
-      settings.layout[element.dataset.layoutKey] = { x: left / 100, y: top / 100 };
+      settings.layout[key] = { x: left / 100, y: top / 100 };
     });
     const stop = (event) => {
-      if (drag?.id === event.pointerId) drag = null;
+      if (drag?.id !== event.pointerId) return;
+      drag = null;
+      element.classList.remove('dragging');
+      if (element.hasPointerCapture?.(event.pointerId)) element.releasePointerCapture(event.pointerId);
     };
     element.addEventListener('pointerup', stop);
     element.addEventListener('pointercancel', stop);
+    element.addEventListener('lostpointercapture', stop);
   });
 }
 
@@ -256,10 +317,6 @@ function setupUI() {
   byId('close-settings').addEventListener('click', closeSettings);
   byId('save-settings').addEventListener('click', () => {
     applySettings(syncSettingsFromForm());
-    layoutEditing = false;
-    byId('layout-help').classList.add('hidden');
-    byId('layout-edit').textContent = 'Editar posição dos botões';
-    updateModeUI();
     toast('Configurações e layout salvos.');
   });
   byId('mode-select').addEventListener('change', () => applySettings(syncSettingsFromForm()));
@@ -269,12 +326,33 @@ function setupUI() {
   byId('snap-angle').addEventListener('input', () => {
     byId('snap-angle-value').value = `${byId('snap-angle').value}°`;
   });
-  byId('layout-edit').addEventListener('click', () => {
-    layoutEditing = !layoutEditing;
-    byId('layout-help').classList.toggle('hidden', !layoutEditing);
-    byId('layout-edit').textContent = layoutEditing ? 'Cancelar edição' : 'Editar posição dos botões';
-    updateModeUI();
+  byId('brightness').addEventListener('input', () => applySettings(syncSettingsFromForm()));
+  byId('increase-brightness').addEventListener('click', () => {
+    const next = syncSettingsFromForm();
+    const brightness = Math.min(2, Math.round((next.brightness + 0.2) * 10) / 10);
+    if (brightness === next.brightness) {
+      toast('A luminosidade já está no máximo.');
+      return;
+    }
+    next.brightness = brightness;
+    applySettings(next);
+    toast(`Luminosidade: ${brightness.toFixed(1).replace('.', ',')}.`);
   });
+  byId('owner-button').addEventListener('click', () => {
+    const next = syncSettingsFromForm();
+    next.ownerMode = !next.ownerMode;
+    applySettings(next);
+    toast(next.ownerMode ? 'Dono ativado: voe e atravesse os colliders. Botão temporário.' : 'Dono desativado; respawn seguro restaurado.');
+  });
+  byId('layout-edit').addEventListener('click', () => {
+    if (layoutEditing) finishLayoutEditing(false);
+    else startLayoutEditing();
+  });
+  byId('save-layout').addEventListener('click', () => {
+    finishLayoutEditing(true);
+    toast('Posição dos controles salva.');
+  });
+  byId('cancel-layout').addEventListener('click', () => finishLayoutEditing(false));
   byId('respawn-button').addEventListener('click', () => game?.respawn());
   byId('turn-left').addEventListener('click', () => game?.snapTurn(-1));
   byId('turn-right').addEventListener('click', () => game?.snapTurn(1));
@@ -292,6 +370,10 @@ function setupUI() {
   });
 
   window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && layoutEditing) {
+      finishLayoutEditing(false);
+      return;
+    }
     if (pcMenu?.isOpen && pcMenu.handleKey(event)) return;
     if (event.key === 'Escape' && settingsOpen) {
       closeSettings();
@@ -307,6 +389,7 @@ function setupUI() {
   window.addEventListener('blur', () => game?.keys.clear());
 
   globalThis.GillaAndroidBack = () => {
+    if (layoutEditing) { finishLayoutEditing(false); return true; }
     if (pcMenu?.isOpen) { closePC(); return true; }
     if (settingsOpen) { closeSettings(); return true; }
     return false;
@@ -326,11 +409,11 @@ async function boot() {
     settings,
     callbacks: {
       onOpen: () => {
-        game?.setMenuOpen(true);
+        syncMenuState();
         updateModeUI();
       },
       onClose: () => {
-        game?.setMenuOpen(settingsOpen);
+        syncMenuState();
         updateModeUI();
       },
       onColor: (color) => {
@@ -346,9 +429,7 @@ async function boot() {
       onLayout: () => {
         pcMenu.close();
         openSettings();
-        layoutEditing = true;
-        byId('layout-help').classList.remove('hidden');
-        updateModeUI();
+        startLayoutEditing();
       },
       onEnterServer: enterServer,
       onToast: toast,
@@ -372,8 +453,8 @@ async function boot() {
       onAudio: (samples) => voice.play(samples),
       onDisconnect: () => { network.authenticated = false; },
       onPCProximity: (near) => {
-        byId('interact-button').classList.toggle('hidden', !near || pcMenu.isOpen || settingsOpen);
-        byId('interaction-hint').classList.toggle('hidden', !near || pcMenu.isOpen || settingsOpen);
+        byId('interact-button').classList.toggle('hidden', !near || pcMenu.isOpen || settingsOpen || layoutEditing);
+        byId('interaction-hint').classList.toggle('hidden', !near || pcMenu.isOpen || settingsOpen || layoutEditing);
       },
       onTimer: (seconds) => {
         byId('timer').textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
@@ -390,6 +471,11 @@ async function boot() {
     settings,
     openPC,
     closePC,
+    openSettings,
+    closeSettings,
+    startLayoutEditing,
+    finishLayoutEditing,
+    applySettings,
     getState: () => game.getDebugState(),
   };
 }

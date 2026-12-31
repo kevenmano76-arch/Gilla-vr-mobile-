@@ -52,6 +52,83 @@ test('carrega os GLBs e alterna os controles sem erros de JavaScript', async ({ 
   expect(errors).toEqual([]);
 });
 
+test('1.2 Config, layout, luminosidade e Dono funcionam', async ({ page }) => {
+  const errors = await boot(page);
+  await page.locator('#settings-button').click();
+  const brightness = await page.evaluate(() => window.Gilla.settings.brightness);
+  await page.locator('#increase-brightness').click();
+  expect(await page.evaluate(() => window.Gilla.settings.brightness)).toBeGreaterThan(brightness);
+  await page.locator('#owner-button').click();
+  expect(await page.evaluate(() => window.Gilla.getState().ownerMode)).toBe(true);
+  expect(await page.evaluate(() => window.Gilla.game.playerBody.collisionResponse)).toBe(false);
+  await page.locator('#owner-button').click();
+  expect(await page.evaluate(() => window.Gilla.getState().ownerMode)).toBe(false);
+
+  await page.locator('#layout-edit').click();
+  await expect(page.locator('#layout-toolbar')).toBeVisible();
+  const before = await page.evaluate(() => ({ ...window.Gilla.settings.layout.leftStick }));
+  const stick = await page.locator('#left-stick').boundingBox();
+  expect(stick).not.toBeNull();
+  await page.mouse.move(stick.x + stick.width / 2, stick.y + stick.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(stick.x + stick.width / 2 + 45, stick.y + stick.height / 2 - 20, { steps: 5 });
+  await page.mouse.up();
+  const after = await page.evaluate(() => ({ ...window.Gilla.settings.layout.leftStick }));
+  expect(after.x).not.toBe(before.x);
+  await page.locator('#save-layout').click();
+  await expect(page.locator('#layout-toolbar')).toBeHidden();
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('gilla.settings.v1')).layout.leftStick);
+  expect(saved.x).toBe(after.x);
+  expect(errors).toEqual([]);
+});
+
+test('spawn, movimento nos dois modos e impulso da mão funcionam', async ({ page }) => {
+  const errors = await boot(page);
+  const initial = await page.evaluate(() => window.Gilla.getState());
+  expect(initial.respawn[1]).toBeLessThan(1);
+  expect(initial.localArmMeshes).toBeGreaterThanOrEqual(2);
+
+  await page.evaluate(() => {
+    const game = window.Gilla.game;
+    game.respawn();
+    game.yaw = 0;
+    game.setMoveInput('left', { x: 0, y: -1 });
+  });
+  const oneBefore = await page.evaluate(() => window.Gilla.getState().position);
+  await page.waitForTimeout(450);
+  const oneAfter = await page.evaluate(() => window.Gilla.getState().position);
+  expect(oneAfter[2]).toBeLessThan(oneBefore[2] - 0.05);
+  await page.evaluate(() => window.Gilla.game.setMoveInput('left', { x: 0, y: 0 }));
+
+  await page.locator('#settings-button').click();
+  await page.locator('#mode-select').selectOption('two');
+  await page.locator('#save-settings').click();
+  await page.locator('#close-settings').click();
+  await page.evaluate(() => {
+    const game = window.Gilla.game;
+    game.respawn();
+    game.yaw = 0;
+    game.setMoveInput('left', { x: 0, y: -1 });
+    game.setMoveInput('right', { x: 0, y: -1 });
+  });
+  const twoBefore = await page.evaluate(() => window.Gilla.getState().position);
+  await page.waitForTimeout(450);
+  const twoAfter = await page.evaluate(() => window.Gilla.getState().position);
+  expect(twoAfter[2]).toBeLessThan(twoBefore[2] - 0.05);
+
+  await page.evaluate(() => {
+    const game = window.Gilla.game;
+    game.respawn();
+    game.yaw = 0;
+    game.setMoveInput('left', { x: 0, y: 1 });
+    game.setMoveInput('right', { x: 0, y: 0 });
+  });
+  await expect.poll(() => page.evaluate(() => window.Gilla.getState().handPushCount), { timeout: 6000 }).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.Gilla.getState().lastHandImpulse.deltaVelocity)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.Gilla.game.localArmMeshes.every((arm) => arm.mesh.visible))).toBe(true);
+  expect(errors).toEqual([]);
+});
+
 test('dedos, cor com Enter, servidor e chat funcionam', async ({ page }) => {
   const errors = await boot(page);
   await page.locator('#settings-button').click();

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import * as CANNON from 'cannon-es';
+import { handImpulseDeltaV, handPushForce, isGroundLevel } from './physics.js';
 
 const PLAYER_HEIGHT = 1.8;
 const EYE_HEIGHT = 1.55;
@@ -24,6 +25,13 @@ const FINGER_BONES = {
 const HAND_BONES = {
   L: ['hand_L_09', ...FINGER_BONES.L.flat()],
   R: ['hand_R_022', ...FINGER_BONES.R.flat()],
+};
+// The arms are extracted from the same skinned GLB as the hands. Keeping
+// upper/lower-arm geometry separate avoids hiding the player's model in first
+// person while still showing real arms during two-hand movement.
+const ARM_BONES = {
+  L: ['upperarm_L_07', 'lowerarm_L_08'],
+  R: ['upperarm_R_020', 'lowerarm_R_021'],
 };
 
 function vec3(value) {
@@ -224,6 +232,12 @@ export class GillaGame {
     this.yaw = 0;
     this.pitch = 0;
     this.handMotion = new THREE.Vector3();
+    this.pendingImpulse = new CANNON.Vec3();
+    this.keyboardMove = { x: 0, y: 0 };
+    this.lastHandImpulse = null;
+    this.handPushCount = 0;
+    this.ownerMode = Boolean(settings.ownerMode);
+    this.spawnGroundY = 0;
     this.lastNetworkSend = 0;
     this.elapsed = 0;
     this.startedAt = Date.now();
@@ -245,18 +259,22 @@ export class GillaGame {
     this.scene.fog = new THREE.Fog(0x111824, 18, 55);
     this.camera = new THREE.PerspectiveCamera(75, 1, 0.045, 150);
     this.camera.rotation.order = 'YXZ';
-    this.scene.add(new THREE.HemisphereLight(0xc9dcff, 0x27202b, 1.5));
-    const sun = new THREE.DirectionalLight(0xffe4c4, 2.1);
-    sun.position.set(4, 10, 3);
-    this.scene.add(sun);
-    const fill = new THREE.DirectionalLight(0x8bbcff, 0.65);
-    fill.position.set(-5, 4, -4);
-    this.scene.add(fill);
+    this.hemisphereLight = new THREE.HemisphereLight(0xc9dcff, 0x27202b, 1.5);
+    this.scene.add(this.hemisphereLight);
+    this.sunLight = new THREE.DirectionalLight(0xffe4c4, 2.1);
+    this.sunLight.position.set(4, 10, 3);
+    this.scene.add(this.sunLight);
+    this.fillLight = new THREE.DirectionalLight(0x8bbcff, 0.65);
+    this.fillLight.position.set(-5, 4, -4);
+    this.scene.add(this.fillLight);
+    this.applyBrightness();
 
     this.world = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) });
     this.world.broadphase = new CANNON.SAPBroadphase(this.world);
     this.world.solver.iterations = 12;
-    this.world.defaultContactMaterial.friction = 0.45;
+    // The player is velocity-controlled; contact friction otherwise cancels
+    // most of the analog input on the lobby's overlapping floor meshes.
+    this.world.defaultContactMaterial.friction = 0;
     this.world.defaultContactMaterial.restitution = 0;
 
     const loader = new GLTFLoader();
@@ -274,6 +292,7 @@ export class GillaGame {
     this.createPlayer();
     this.createLocalAvatar();
     this.createHands();
+    this.setOwnerMode(Boolean(this.settings.ownerMode), { respawn: false });
     this.bindNetwork();
     this.resize();
     globalThis.addEventListener('resize', this._boundResize);
@@ -282,6 +301,14 @@ export class GillaGame {
     this.callbacks.onLoading?.('');
     this.animate();
     return this;
+  }
+
+  applyBrightness() {
+    const brightness = THREE.MathUtils.clamp(Number(this.settings.brightness) || 1, 0.5, 2);
+    if (this.renderer) this.renderer.toneMappingExposure = 1.05 * brightness;
+    if (this.hemisphereLight) this.hemisphereLight.intensity = 1.5 * brightness;
+    if (this.sunLight) this.sunLight.intensity = 2.1 * brightness;
+    if (this.fillLight) this.fillLight.intensity = 0.65 * brightness;
   }
 
   prepareLobby() {
@@ -320,79 +347,141 @@ export class GillaGame {
 
   buildColliders() {
     const skip = /screen|label|keycap|glass|glow|light|lamp|halo|strip|font/i;
+    this.colliders = [];
+    this.collisionMeshes = [];
+    this.lobby.updateMatrixWorld(true);
     this.lobby.traverse((mesh) => {
       if (!mesh.isMesh || !mesh.geometry?.attributes?.position || skip.test(mesh.name)) return;
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       if (materials.some((material) => material?.transparent && material.opacity < 0.35)) return;
-      mesh.geometry.computeBoundingBox();
-      const localBox = mesh.geometry.boundingBox;
-      if (!localBox) return;
       mesh.updateWorldMatrix(true, false);
-      const center = localBox.getCenter(new THREE.Vector3()).applyMatrix4(mesh.matrixWorld);
-      const scale = mesh.getWorldScale(new THREE.Vector3());
-      const half = localBox.getSize(new THREE.Vector3()).multiply(scale).multiplyScalar(0.5);
-      half.set(Math.abs(half.x), Math.abs(half.y), Math.abs(half.z));
-      half.x = Math.max(0.012, half.x);
-      half.y = Math.max(0.012, half.y);
-      half.z = Math.max(0.012, half.z);
-      const rotation = mesh.getWorldQuaternion(new THREE.Quaternion());
-      const body = new CANNON.Body({
-        mass: 0,
-        shape: new CANNON.Box(new CANNON.Vec3(half.x, half.y, half.z)),
-        position: threeToCannon(center),
-      });
-      body.quaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
+      const worldBox = new THREE.Box3().setFromObject(mesh);
+      const worldSize = worldBox.getSize(new THREE.Vector3());
+      const position = mesh.geometry.attributes.position;
+      this.collisionMeshes.push(mesh);
+
+      // A bounding box around a wall/floor mesh can cover the whole lobby and
+      // make the player collide with empty space. Use the actual triangles for
+      // large architectural meshes; small props can remain inexpensive boxes.
+      const architectural = position.count > 32 &&
+        (worldSize.x > 1.5 || worldSize.y > 1.5 || worldSize.z > 1.5);
+      let body = null;
+      let usedTrimesh = false;
+      if (architectural && position.count < 32768) {
+        const vertices = [];
+        const vertex = new THREE.Vector3();
+        for (let index = 0; index < position.count; index += 1) {
+          vertex.set(position.getX(index), position.getY(index), position.getZ(index)).applyMatrix4(mesh.matrixWorld);
+          // cannon-es Trimesh expects a flat numeric array, not Vec3 objects.
+          vertices.push(vertex.x, vertex.y, vertex.z);
+        }
+        const indices = mesh.geometry.index
+          ? Array.from(mesh.geometry.index.array)
+          : Array.from({ length: position.count }, (_, index) => index);
+        if (indices.length >= 3) {
+          body = new CANNON.Body({ mass: 0, shape: new CANNON.Trimesh(vertices, indices) });
+          usedTrimesh = true;
+        }
+      }
+      if (!body) {
+        mesh.geometry.computeBoundingBox();
+        const localBox = mesh.geometry.boundingBox;
+        if (!localBox) return;
+        const center = localBox.getCenter(new THREE.Vector3()).applyMatrix4(mesh.matrixWorld);
+        const scale = mesh.getWorldScale(new THREE.Vector3());
+        const half = localBox.getSize(new THREE.Vector3()).multiply(scale).multiplyScalar(0.5);
+        half.set(Math.abs(half.x), Math.abs(half.y), Math.abs(half.z));
+        half.x = Math.max(0.012, half.x);
+        half.y = Math.max(0.012, half.y);
+        half.z = Math.max(0.012, half.z);
+        const rotation = mesh.getWorldQuaternion(new THREE.Quaternion());
+        body = new CANNON.Body({
+          mass: 0,
+          shape: new CANNON.Box(new CANNON.Vec3(half.x, half.y, half.z)),
+          position: threeToCannon(center),
+        });
+        body.quaternion.set(rotation.x, rotation.y, rotation.z, rotation.w);
+      }
       body.collisionFilterGroup = 1;
       body.collisionFilterMask = 2 | 4;
+      body.gillaSurface = worldBox.max.y <= this.lobbyBounds.min.y + 0.35 &&
+        (worldSize.x > 2 || worldSize.z > 2) ? 'floor' : 'world';
       this.world.addBody(body);
-      this.colliders.push({ body, mesh, box: new THREE.Box3().setFromObject(mesh) });
+      this.colliders.push({ body, mesh, box: worldBox, trimesh: usedTrimesh });
     });
     // A safety floor prevents a fall through a gap in the decorative mesh.
+    const groundY = this.lobbyBounds.min.y;
     const floor = new CANNON.Body({
       mass: 0,
       shape: new CANNON.Box(new CANNON.Vec3(35, 0.1, 35)),
-      position: new CANNON.Vec3(0, -0.16, 0),
+      position: new CANNON.Vec3(0, groundY - 0.12, 0),
     });
     floor.collisionFilterGroup = 1;
     floor.collisionFilterMask = 2 | 4;
+    floor.gillaSurface = 'floor';
     this.world.addBody(floor);
+    this.colliders.push({ body: floor, mesh: null, box: new THREE.Box3(), trimesh: false });
   }
 
   findSafeRespawn() {
     const raycaster = new THREE.Raycaster();
+    const groundY = this.lobbyBounds.min.y;
+    this.spawnGroundY = groundY;
     const center = this.lobbyBounds.getCenter(new THREE.Vector3());
-    center.y = 0;
-    const fallback = center.clone().add(new THREE.Vector3(0, 0.08, 0));
-    for (const radius of [0, 1, 2, 3, 4, 5]) {
-      for (let step = 0; step < 16; step += 1) {
+    center.y = groundY;
+    const fallback = new THREE.Vector3(center.x, groundY + 0.08, center.z);
+    let firstFloorCandidate = null;
+    // Start below the roof. A ray from above the whole map can otherwise
+    // select the top of a ceiling as a perfectly valid-looking spawn.
+    const originY = Math.min(this.lobbyBounds.max.y - 0.2, groundY + 2.1);
+    for (const radius of [0, 1, 2, 3, 4, 5, 6]) {
+      for (let step = 0; step < 24; step += 1) {
         if (radius === 0 && step > 0) continue;
-        const angle = (Math.PI * 2 * step) / 16;
+        const angle = (Math.PI * 2 * step) / 24;
         const x = center.x + Math.cos(angle) * radius;
         const z = center.z + Math.sin(angle) * radius;
-        raycaster.set(new THREE.Vector3(x, this.lobbyBounds.max.y + 3, z), DOWN);
+        raycaster.set(new THREE.Vector3(x, originY, z), DOWN);
+        raycaster.far = Math.max(0.5, originY - groundY + 1);
         const hits = raycaster.intersectObjects(this.collisionMeshes, false);
         const floorHit = hits.find((hit) => {
           if (!hit.face) return false;
           const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
-          return normal.y > 0.45;
+          return normal.y > 0.45 && isGroundLevel(hit.point.y, groundY);
         });
         if (!floorHit) continue;
         const candidate = new THREE.Vector3(x, floorHit.point.y + 0.04, z);
+        if (!firstFloorCandidate) firstFloorCandidate = candidate;
         if (this.isSpawnClear(candidate)) return candidate;
-        if (radius === 0) fallback.copy(candidate);
       }
     }
+    // Never fall back to the roof, even if an unusual map has no clear point.
+    if (firstFloorCandidate && this.isSpawnClear(firstFloorCandidate)) return firstFloorCandidate;
+    this.spawnWarning = true;
     return fallback;
   }
 
   isSpawnClear(point) {
-    for (const { box } of this.colliders) {
-      if (box.max.y < point.y + 0.18) continue;
-      if (box.min.y > point.y + 1.75) continue;
-      if (point.x > box.min.x - 0.34 && point.x < box.max.x + 0.34 &&
-          point.z > box.min.z - 0.34 && point.z < box.max.z + 0.34) return false;
-    }
+    const groundY = this.lobbyBounds.min.y;
+    if (point.x < this.lobbyBounds.min.x + 0.35 || point.x > this.lobbyBounds.max.x - 0.35 ||
+        point.z < this.lobbyBounds.min.z + 0.35 || point.z > this.lobbyBounds.max.z - 0.35) return false;
     if (this.computerPosition && point.distanceTo(this.computerPosition) < 1.1) return false;
+    const raycaster = new THREE.Raycaster();
+    // Check the capsule with rays instead of a mesh's giant AABB. This works
+    // for doorways and for the lobby's multi-part wall/floor meshes.
+    raycaster.set(point.clone().add(new THREE.Vector3(0, 0.18, 0)), UP);
+    raycaster.far = 1.55;
+    const overhead = raycaster.intersectObjects(this.collisionMeshes, false);
+    if (overhead.some((hit) => hit.distance > 0.035 && hit.distance < 1.5)) return false;
+    for (const height of [0.25, 0.75, 1.25]) {
+      for (let step = 0; step < 8; step += 1) {
+        const angle = (Math.PI * 2 * step) / 8;
+        const direction = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle));
+        raycaster.set(point.clone().add(new THREE.Vector3(0, height, 0)), direction);
+        raycaster.far = 0.38;
+        const hits = raycaster.intersectObjects(this.collisionMeshes, false);
+        if (hits.some((hit) => hit.distance > 0.025 && hit.distance < 0.36)) return false;
+      }
+    }
     return true;
   }
 
@@ -454,39 +543,43 @@ export class GillaGame {
     this.localAvatar = this.makeAvatar(this.characterTemplate, { local: true });
     this.localAvatar.wrapper.position.copy(this.respawnPoint);
     this.localHandMeshes = [];
+    this.localArmMeshes = [];
     const clonedMeshes = new Map();
     this.localAvatar.model.traverse((object) => {
       if (object.isSkinnedMesh) clonedMeshes.set(object.name, object);
     });
+    const addExtractedMesh = (source, cloned, side, kind, bones) => {
+      const geometry = extractHandGeometry(source, bones);
+      if (!geometry) return null;
+      const material = Array.isArray(cloned.material) ? cloned.material[0].clone() : cloned.material.clone();
+      material.color?.set(this.settings.color);
+      const mesh = new THREE.SkinnedMesh(geometry, material);
+      mesh.name = `Gilla_${side}_${kind}_from_user_GLB`;
+      mesh.position.copy(cloned.position);
+      mesh.quaternion.copy(cloned.quaternion);
+      mesh.scale.copy(cloned.scale);
+      mesh.frustumCulled = false;
+      mesh.bindMode = cloned.bindMode;
+      mesh.bind(cloned.skeleton, cloned.bindMatrix);
+      cloned.parent.add(mesh);
+      return { side, mesh };
+    };
     this.characterTemplate.traverse((source) => {
       if (!source.isSkinnedMesh) return;
       const cloned = clonedMeshes.get(source.name);
       if (!cloned) return;
       for (const side of ['L', 'R']) {
-        const geometry = extractHandGeometry(source, HAND_BONES[side]);
-        if (!geometry) continue;
-        const material = Array.isArray(cloned.material) ? cloned.material[0].clone() : cloned.material.clone();
-        material.color?.set(this.settings.color);
-        const handMesh = new THREE.SkinnedMesh(geometry, material);
-        handMesh.name = `Gilla_${side}_hand_from_user_GLB`;
-        handMesh.position.copy(cloned.position);
-        handMesh.quaternion.copy(cloned.quaternion);
-        handMesh.scale.copy(cloned.scale);
-        handMesh.frustumCulled = false;
-        handMesh.bind(cloned.skeleton, cloned.bindMatrix);
-        cloned.parent.add(handMesh);
-        this.localHandMeshes.push({ side, mesh: handMesh });
+        const hand = addExtractedMesh(source, cloned, side, 'hand', HAND_BONES[side]);
+        if (hand) this.localHandMeshes.push(hand);
+        const arm = addExtractedMesh(source, cloned, side, 'arm', ARM_BONES[side]);
+        if (arm) this.localArmMeshes.push(arm);
       }
       cloned.visible = false;
     });
-    // If a GLB has no skin weights on a hand, retain a visible procedural hand
-    // rather than silently hiding the player's hands.
-    if (!this.localHandMeshes.length) {
-      for (const side of ['L', 'R']) {
-        const fallback = createFallbackHand(side, this.settings.color);
-        this.scene.add(fallback);
-        this.localHandMeshes.push({ side, mesh: fallback, fallback: true });
-      }
+    // Never replace the supplied character with a placeholder. If a future GLB
+    // lacks usable weights, retain its original skinned meshes instead.
+    if (this.localHandMeshes.length < 2 || this.localArmMeshes.length < 2) {
+      for (const cloned of clonedMeshes.values()) cloned.visible = true;
     }
     this.setColor(this.settings.color);
   }
@@ -504,15 +597,19 @@ export class GillaGame {
       body.linearDamping = 0.25;
       body.collisionFilterGroup = 4;
       body.collisionFilterMask = 1;
-      body.collisionResponse = this.mode === 'two';
+      body.collisionResponse = this.mode === 'two' && !this.ownerMode;
       body.updateMassProperties();
       this.world.addBody(body);
-      this.hands[side] = {
+      const hand = {
         body,
         previous: cannonToThree(body.position),
         stick: { x: 0, y: 0 },
         fallback: null,
+        lastPushAt: -Infinity,
+        groundContact: false,
       };
+      this.hands[side] = hand;
+      body.addEventListener('collide', (event) => this.onHandCollide(side, event));
     }
     this.updateHandVisibility();
   }
@@ -610,16 +707,19 @@ export class GillaGame {
       const materials = Array.isArray(object.material) ? object.material : [object.material];
       materials.forEach((material) => material?.color?.set(color));
     });
-    for (const hand of this.localHandMeshes || []) {
+    for (const hand of [...(this.localHandMeshes || []), ...(this.localArmMeshes || [])]) {
       if (hand.fallback) hand.mesh.traverse((object) => object.material?.color?.set(color));
       else hand.mesh.material?.color?.set(color);
     }
   }
 
   setSettings(settings) {
+    const wasOwner = this.ownerMode;
     this.settings = settings;
-    this.mode = settings.mode;
+    this.mode = settings.mode === 'two' ? 'two' : 'one';
     this.setColor(settings.color);
+    this.applyBrightness();
+    this.setOwnerMode(Boolean(settings.ownerMode), { respawn: wasOwner && !settings.ownerMode });
     this.updateHandVisibility();
     if (this.mode !== 'two') {
       this.moveInput.right = { x: 0, y: 0 };
@@ -630,6 +730,29 @@ export class GillaGame {
     }
   }
 
+  setOwnerMode(enabled, { respawn = true } = {}) {
+    this.ownerMode = Boolean(enabled);
+    this.settings.ownerMode = this.ownerMode;
+    const body = this.playerBody;
+    if (body) {
+      if (this.ownerMode) {
+        body.type = CANNON.Body.KINEMATIC;
+        body.collisionResponse = false;
+        body.collisionFilterMask = 0;
+        body.velocity.setZero();
+        body.angularVelocity.setZero();
+      } else {
+        body.type = CANNON.Body.DYNAMIC;
+        body.collisionResponse = true;
+        body.collisionFilterMask = 1;
+        body.updateMassProperties();
+        if (respawn) this.respawn();
+      }
+    }
+    this.pendingImpulse.setZero();
+    this.updateHandVisibility();
+  }
+
   setMode(mode) {
     this.mode = mode === 'two' ? 'two' : 'one';
     this.settings.mode = this.mode;
@@ -638,16 +761,18 @@ export class GillaGame {
 
   updateHandVisibility() {
     const two = this.mode === 'two';
-    for (const hand of Object.values(this.hands)) hand.body.collisionResponse = two;
-    for (const hand of this.localHandMeshes || []) hand.mesh.visible = two;
+    for (const hand of Object.values(this.hands)) hand.body.collisionResponse = two && !this.ownerMode;
+    for (const hand of [...(this.localHandMeshes || []), ...(this.localArmMeshes || [])]) hand.mesh.visible = two;
     if (this.localAvatar) this.localAvatar.wrapper.visible = two;
   }
 
   setMoveInput(side, value) {
-    this.moveInput[side] = { x: safeNumber(value?.x), y: safeNumber(value?.y) };
-    if (side === 'left' && this.mode === 'one') {
-      // The same stick remains the directional controller in one-stick mode.
-    } else if (side === 'left' && this.mode === 'two' && this.hands.left) {
+    if (side !== 'left' && side !== 'right') return;
+    this.moveInput[side] = {
+      x: THREE.MathUtils.clamp(safeNumber(value?.x), -1, 1),
+      y: THREE.MathUtils.clamp(safeNumber(value?.y), -1, 1),
+    };
+    if (side === 'left' && this.mode === 'two' && this.hands.left) {
       this.hands.left.stick = { ...this.moveInput.left };
     } else if (side === 'right' && this.mode === 'two' && this.hands.right) {
       this.hands.right.stick = { ...this.moveInput.right };
@@ -655,12 +780,15 @@ export class GillaGame {
   }
 
   setFinger(side, finger, closed) {
-    const normalized = side === 'left' ? 'L' : 'R';
-    this.fingerState[normalized][finger] = closed ? 1 : 0;
+    const normalized = side === 'left' ? 'L' : side === 'right' ? 'R' : null;
+    const index = Number(finger);
+    if (!normalized || ![1, 2, 3].includes(index)) return;
+    this.fingerState[normalized][index] = closed ? 1 : 0;
   }
 
   setHandAction(side, action) {
-    const normalized = side === 'left' ? 'L' : 'R';
+    const normalized = side === 'left' ? 'L' : side === 'right' ? 'R' : null;
+    if (!normalized) return;
     for (const finger of [1, 2, 3]) this.fingerState[normalized][finger] = action === 'close' ? 1 : 0;
   }
 
@@ -680,6 +808,8 @@ export class GillaGame {
     this.menuOpen = Boolean(open);
     this.moveInput.left = { x: 0, y: 0 };
     this.moveInput.right = { x: 0, y: 0 };
+    this.keyboardMove = { x: 0, y: 0 };
+    this.pendingImpulse.setZero();
     if (this.hands.left && this.hands.right) {
       this.hands.left.stick = { x: 0, y: 0 };
       this.hands.right.stick = { x: 0, y: 0 };
@@ -692,12 +822,16 @@ export class GillaGame {
     this.playerBody.position.copy(threeToCannon(this.respawnPoint));
     this.playerBody.velocity.setZero();
     this.playerBody.angularVelocity.setZero();
+    this.pendingImpulse.setZero();
+    this.handMotion.set(0, 0, 0);
     for (const [side, hand] of Object.entries(this.hands)) {
       const offset = side === 'left' ? -0.35 : 0.35;
       hand.body.position.copy(threeToCannon(this.respawnPoint.clone().add(new THREE.Vector3(offset, 1, -0.65))));
       hand.body.velocity.setZero();
+      hand.previous.copy(cannonToThree(hand.body.position));
+      hand.lastPushAt = -Infinity;
     }
-    this.callbacks.onStatus?.('Respawn seguro no centro do lobby.');
+    this.callbacks.onStatus?.('Respawn seguro no nível do lobby.');
   }
 
   updateCamera() {
@@ -710,30 +844,61 @@ export class GillaGame {
     this.camera.updateMatrixWorld();
   }
 
+  getMovementInput(side) {
+    if (Math.hypot(this.keyboardMove.x, this.keyboardMove.y) > 0.01) return this.keyboardMove;
+    return this.moveInput[side] || { x: 0, y: 0 };
+  }
+
   updatePlayerVelocity(delta) {
     const body = this.playerBody;
+    if (!body) return;
     const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
-    let desired = new THREE.Vector3();
-    if (this.mode === 'one') {
-      const input = this.moveInput.left;
-      desired.addScaledVector(right, input.x).addScaledVector(forward, -input.y);
-      if (desired.length() > 1) desired.normalize();
-      desired.multiplyScalar(WALK_SPEED);
-    } else {
-      const left = this.moveInput.left;
-      const rightInput = this.moveInput.right;
-      const engagement = Math.min(1, (Math.hypot(left.x, left.y) + Math.hypot(rightInput.x, rightInput.y)) * 0.8);
-      desired.copy(this.handMotion).multiplyScalar(0.72 * engagement);
-      if (desired.length() < 0.18) {
-        const average = { x: (left.x + rightInput.x) * 0.5, y: (left.y + rightInput.y) * 0.5 };
-        desired.addScaledVector(right, average.x).addScaledVector(forward, -average.y);
+    const desired = new THREE.Vector3();
+
+    if (this.ownerMode) {
+      const cameraForward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+      const cameraRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
+      const left = this.getMovementInput('left');
+      const rightInput = this.getMovementInput('right');
+      const input = this.mode === 'two'
+        ? { x: (left.x + rightInput.x) * 0.5, y: (left.y + rightInput.y) * 0.5 }
+        : left;
+      if (!this.menuOpen) {
+        desired.addScaledVector(cameraRight, input.x).addScaledVector(cameraForward, -input.y);
+        if (this.keys.has('Space')) desired.y += 1;
+        if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyC')) desired.y -= 1;
         if (desired.length() > 1) desired.normalize();
-        desired.multiplyScalar(WALK_SPEED * Math.min(1, Math.hypot(average.x, average.y) * 1.4));
+        desired.multiplyScalar(6);
       }
-      desired.clampLength(0, WALK_SPEED * 1.25);
+      body.velocity.x = damp(body.velocity.x, desired.x, 18, delta);
+      body.velocity.y = damp(body.velocity.y, desired.y, 18, delta);
+      body.velocity.z = damp(body.velocity.z, desired.z, 18, delta);
+      this.grounded = false;
+      return;
     }
+
+    let input;
+    if (this.mode === 'one') {
+      input = this.getMovementInput('left');
+    } else {
+      const left = this.getMovementInput('left');
+      const rightInput = this.getMovementInput('right');
+      const average = { x: (left.x + rightInput.x) * 0.5, y: (left.y + rightInput.y) * 0.5 };
+      // In two-hand mode a downward stroke is a ground push, not a request to
+      // walk backwards. Up/forward strokes and horizontal deflection still
+      // provide a continuous walking fallback.
+      input = { x: average.x, y: Math.min(0, average.y) };
+    }
+    const magnitude = Math.min(1, Math.hypot(input.x, input.y));
+    if (magnitude > 0.01 && !this.menuOpen) {
+      desired.addScaledVector(right, input.x).addScaledVector(forward, -input.y);
+      if (desired.lengthSq() > 0.000001) desired.normalize();
+      desired.multiplyScalar(WALK_SPEED * magnitude);
+    }
+    if (this.mode === 'two' && !this.menuOpen) desired.addScaledVector(this.handMotion, 0.35);
     if (this.menuOpen) desired.set(0, 0, 0);
+    desired.clampLength(0, WALK_SPEED * 1.5);
     body.velocity.x = damp(body.velocity.x, desired.x, 14, delta);
     body.velocity.z = damp(body.velocity.z, desired.z, 14, delta);
 
@@ -746,39 +911,116 @@ export class GillaGame {
   }
 
   updateHandTargets(delta) {
-    const two = this.mode === 'two' && !this.menuOpen;
+    const two = this.mode === 'two' && !this.menuOpen && !this.ownerMode;
+    const groundY = this.spawnGroundY || this.lobbyBounds?.min.y || 0;
     for (const [side, hand] of Object.entries(this.hands)) {
       if (!two) {
         hand.body.velocity.setZero();
+        hand.groundContact = false;
         continue;
       }
       const sign = side === 'left' ? -1 : 1;
-      const stick = this.moveInput[side];
+      const stick = this.getMovementInput(side);
       hand.stick = { ...stick };
       const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
       const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
       const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
       const target = this.camera.position.clone()
         .addScaledVector(right, sign * 0.34 + stick.x * 0.25)
-        .addScaledVector(up, -0.58 + stick.y * 0.48)
-        .addScaledVector(forward, 0.68 - stick.y * 0.38);
-      target.y = Math.max(0.14, target.y);
+        // Positive stick Y is down on a touch screen. The old sign moved the
+        // hand upwards, making a ground push impossible at full deflection.
+        .addScaledVector(up, -0.58 - stick.y * 1.15)
+        .addScaledVector(forward, 0.68 + Math.max(0, -stick.y) * 0.15);
+      const minimumY = groundY + HAND_RADIUS - 0.035;
+      target.y = Math.max(minimumY, target.y);
       const from = threeToCannon(this.camera.position);
       const to = threeToCannon(target);
       const result = new CANNON.RaycastResult();
       this.world.raycastClosest(from, to, { collisionFilterMask: 1 }, result);
       if (result.hasHit) {
         const hit = cannonToThree(result.hitPointWorld);
-        const direction = hit.clone().sub(this.camera.position).normalize();
-        target.copy(this.camera.position).addScaledVector(direction, Math.max(0.18, this.camera.position.distanceTo(hit) - 0.16));
-        target.y = Math.max(0.14, target.y);
+        const normal = result.hitNormalWorld ? cannonToThree(result.hitNormalWorld) : UP.clone();
+        if (normal.y > 0.45) {
+          // Let the spherical hand touch the floor instead of stopping above
+          // it; Cannon will resolve the small penetration on the next step.
+          target.copy(hit).add(new THREE.Vector3(0, HAND_RADIUS * 0.65, 0));
+        } else {
+          const direction = hit.clone().sub(this.camera.position).normalize();
+          target.copy(this.camera.position).addScaledVector(direction, Math.max(0.18, this.camera.position.distanceTo(hit) - 0.16));
+        }
+        target.y = Math.max(minimumY, target.y);
       }
       const current = cannonToThree(hand.body.position);
       const desired = target.clone().sub(current).multiplyScalar(9);
-      desired.clampLength(0, 4.5);
+      desired.clampLength(0, 5.5);
       hand.body.velocity.x = damp(hand.body.velocity.x, desired.x, 18, delta);
       hand.body.velocity.y = damp(hand.body.velocity.y, desired.y, 18, delta);
       hand.body.velocity.z = damp(hand.body.velocity.z, desired.z, 18, delta);
+    }
+  }
+
+  onHandCollide(side, event) {
+    if (this.mode !== 'two' || this.menuOpen || this.ownerMode || !this.playerBody) return;
+    const hand = this.hands[side];
+    if (!hand) return;
+    const contact = event.contact;
+    const impact = contact?.getImpactVelocityAlongNormal
+      ? Math.abs(contact.getImpactVelocityAlongNormal())
+      : Math.max(0, -hand.body.velocity.y);
+    const groundY = this.spawnGroundY || this.lobbyBounds?.min.y || 0;
+    const nearGround = event.body?.gillaSurface === 'floor' || hand.body.position.y <= groundY + HAND_RADIUS + 0.2;
+    if (!nearGround) return;
+    const force = handPushForce(hand.stick.y, impact);
+    if (force >= 0.12) this.queueHandGroundImpulse(side, force);
+  }
+
+  queueHandGroundImpulse(side, force) {
+    const hand = this.hands[side];
+    if (!hand || !this.playerBody || this.mode !== 'two' || this.menuOpen || this.ownerMode) return false;
+    if (this.elapsed - hand.lastPushAt < 0.18) return false;
+    const strength = THREE.MathUtils.clamp(Number(force) || 0, 0, 1.25);
+    if (strength < 0.12) return false;
+    const deltaV = handImpulseDeltaV(strength);
+    const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    const impulse = this.playerBody.mass * deltaV;
+    this.pendingImpulse.x += forward.x * impulse;
+    this.pendingImpulse.y = 0;
+    this.pendingImpulse.z += forward.z * impulse;
+    hand.lastPushAt = this.elapsed;
+    this.handPushCount += 1;
+    this.lastHandImpulse = { side, force: strength, deltaVelocity: deltaV, at: this.elapsed };
+    return true;
+  }
+
+  applyPendingHandImpulse() {
+    const body = this.playerBody;
+    const magnitude = Math.hypot(this.pendingImpulse.x, this.pendingImpulse.y, this.pendingImpulse.z);
+    if (!body || this.ownerMode || this.menuOpen || magnitude < 0.0001) {
+      this.pendingImpulse.setZero();
+      return;
+    }
+    body.applyImpulse(this.pendingImpulse);
+    this.pendingImpulse.setZero();
+  }
+
+  detectHandGroundContacts() {
+    if (this.mode !== 'two' || this.menuOpen || this.ownerMode) return;
+    const groundY = this.spawnGroundY || this.lobbyBounds?.min.y || 0;
+    for (const [side, hand] of Object.entries(this.hands)) {
+      hand.groundContact = false;
+      const stick = this.getMovementInput(side);
+      const downwardSpeed = Math.max(0, -hand.body.velocity.y);
+      const force = handPushForce(stick.y, downwardSpeed);
+      if (force < 0.12) continue;
+      const position = cannonToThree(hand.body.position);
+      const from = threeToCannon(position.clone().add(new THREE.Vector3(0, 0.04, 0)));
+      const to = threeToCannon(position.clone().add(new THREE.Vector3(0, -0.24, 0)));
+      const result = new CANNON.RaycastResult();
+      this.world.raycastClosest(from, to, { collisionFilterMask: 1 }, result);
+      if (!result.hasHit) continue;
+      const floor = result.body?.gillaSurface === 'floor' || Math.abs(result.hitPointWorld.y - groundY) < 0.35;
+      hand.groundContact = floor;
+      if (floor) this.queueHandGroundImpulse(side, force);
     }
   }
 
@@ -786,15 +1028,21 @@ export class GillaGame {
     this.updateCamera();
     this.updatePlayerVelocity(delta);
     this.updateHandTargets(delta);
+    this.applyPendingHandImpulse();
     for (const hand of Object.values(this.hands)) hand.previous.copy(cannonToThree(hand.body.position));
     this.world.step(1 / 60, delta, 3);
-    if (this.mode === 'two' && !this.menuOpen) {
-      const left = cannonToThree(this.hands.left.body.position).sub(this.hands.left.previous);
-      const right = cannonToThree(this.hands.right.body.position).sub(this.hands.right.previous);
-      const average = left.add(right).multiplyScalar(0.5 / Math.max(delta, 0.001));
+    if (this.mode === 'two' && !this.menuOpen && !this.ownerMode) {
+      const playerVelocity = cannonToThree(this.playerBody.velocity);
+      const leftPosition = cannonToThree(this.hands.left.body.position);
+      const rightPosition = cannonToThree(this.hands.right.body.position);
+      const leftVelocity = leftPosition.clone().sub(this.hands.left.previous).multiplyScalar(1 / Math.max(delta, 0.001)).sub(playerVelocity);
+      const rightVelocity = rightPosition.clone().sub(this.hands.right.previous).multiplyScalar(1 / Math.max(delta, 0.001)).sub(playerVelocity);
+      const average = leftVelocity.add(rightVelocity).multiplyScalar(0.5);
       average.y = 0;
-      this.handMotion.lerp(average, 0.35);
+      if (average.lengthSq() > 0.0025) this.handMotion.lerp(average, 0.3);
+      else this.handMotion.multiplyScalar(Math.exp(-8 * delta));
       if (this.handMotion.length() > WALK_SPEED * 1.5) this.handMotion.setLength(WALK_SPEED * 1.5);
+      this.detectHandGroundContacts();
     } else {
       this.handMotion.set(0, 0, 0);
     }
@@ -901,8 +1149,8 @@ export class GillaGame {
     this.lastFrame = time;
     this.elapsed += delta;
     const keyboard = this.readKeyboard();
+    this.keyboardMove = this.menuOpen ? { x: 0, y: 0 } : keyboard;
     if (!this.menuOpen) {
-      if (this.mode === 'one' && (keyboard.x || keyboard.y)) this.moveInput.left = keyboard;
       if (this.keys.has('KeyQ') && !this.keyQDown) {
         this.snapTurn(-1);
         this.keyQDown = true;
@@ -953,7 +1201,16 @@ export class GillaGame {
       colliders: this.colliders.length,
       remotePlayers: this.remotePlayers.size,
       localHandMeshes: this.localHandMeshes?.length || 0,
+      localArmMeshes: this.localArmMeshes?.length || 0,
       menuOpen: this.menuOpen,
+      ownerMode: this.ownerMode,
+      brightness: this.settings.brightness,
+      grounded: Boolean(this.grounded),
+      handPushCount: this.handPushCount,
+      lastHandImpulse: this.lastHandImpulse,
+      spawnGroundY: this.spawnGroundY,
+      spawnWarning: Boolean(this.spawnWarning),
+      handGroundContacts: Object.fromEntries(Object.entries(this.hands).map(([side, hand]) => [side, hand.groundContact])),
       serverCode: this.serverCode,
       respawn: this.respawnPoint ? this.respawnPoint.toArray() : null,
     };
