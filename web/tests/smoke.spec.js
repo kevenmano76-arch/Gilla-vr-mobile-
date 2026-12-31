@@ -2,9 +2,21 @@ import { test, expect } from '@playwright/test';
 
 test('carrega os GLBs e alterna os controles sem erros de JavaScript', async ({ page }) => {
   const errors = [];
-  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('pageerror', (error) => {
+    errors.push(error.message);
+    console.log('PAGE ERROR:', error.message);
+  });
+  page.on('console', (message) => {
+    if (message.type() === 'error') console.log('BROWSER ERROR:', message.text());
+  });
   await page.goto('/');
-  await expect(page.locator('#loading')).toBeHidden({ timeout: 60000 });
+  await page.waitForFunction(() => window.GillaReady || window.GillaBootError, null, { timeout: 60000 }).catch(() => {});
+  console.log('BOOT STATE:', await page.evaluate(() => ({
+    ready: window.GillaReady,
+    error: window.GillaBootError,
+    loading: document.getElementById('loading-message')?.textContent,
+  })));
+  await expect(page.locator('#loading')).toBeHidden({ timeout: 10000 });
   await expect(page.locator('#game-canvas')).toBeVisible();
   const state = await page.evaluate(() => window.Gilla?.getState());
   expect(state.ready).toBe(true);
