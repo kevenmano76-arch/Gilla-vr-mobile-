@@ -3,5 +3,6 @@
 build/
 server/node_modules/
 server/.env
+android/*.keystore
 *.tmp
 .DS_Store
