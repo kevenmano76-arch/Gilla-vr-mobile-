@@ -17,6 +17,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Cache browser and Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            /home/runner/.cache/ms-playwright
+            /home/runner/.gradle/caches
+          key: gilla-deps-${{ runner.os }}-${{ hashFiles('web/package-lock.json', 'server/package-lock.json', 'android/build.gradle.kts', 'android/app/build.gradle.kts') }}
+          restore-keys: |
+            gilla-deps-${{ runner.os }}-
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
