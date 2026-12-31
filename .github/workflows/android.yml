@@ -133,14 +133,35 @@ jobs:
       - name: Assemble signed Android APK
         shell: bash
         run: |
-          set -euo pipefail
+          set -u
           mkdir -p build
-          gradle -p android :app:assembleRelease --stacktrace
+          gradle -p android :app:assembleRelease --stacktrace > build/gradle.log 2>&1
+          status=$?
+          tail -240 build/gradle.log
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          set -euo pipefail
           cp android/app/build/outputs/apk/release/app-release.apk build/gilla-vr-mobile-1.1.apk
           test -s build/gilla-vr-mobile-1.1.apk
           if [ -x "$ANDROID_HOME/build-tools/34.0.0/aapt" ]; then
             "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging build/gilla-vr-mobile-1.1.apk | head -n 8
           fi
+
+      - name: Report Android build failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          {
+            echo "Build run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo '```text'
+            tail -200 build/gradle.log 2>/dev/null || true
+            echo '```'
+          } > /tmp/gilla-android-error.md
+          gh issue create \
+            --repo "${{ github.repository }}" \
+            --title "Gilla 1.1 Android build ${{ github.run_id }}" \
+            --body-file /tmp/gilla-android-error.md
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -156,6 +177,7 @@ jobs:
           name: gilla-vr-mobile-ci-logs
           path: |
             build/browser.log
+            build/gradle.log
             web/test-results/
             web/playwright-report/
           if-no-files-found: warn
