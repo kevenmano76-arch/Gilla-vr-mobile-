@@ -12,6 +12,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -79,13 +80,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        onBackPressedDispatcher.addCallback(this) {
-            webView.evaluateJavascript(
-                "window.GillaAndroidBack ? window.GillaAndroidBack() : false",
-            ) { result ->
-                if (result == "false" || result == "null") finish()
+        val backCallback = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                webView.evaluateJavascript(
+                    "window.GillaAndroidBack ? window.GillaAndroidBack() : false",
+                ) { result ->
+                    if (result == "false" || result == "null") finish()
+                }
             }
         }
+        onBackPressedDispatcher.addCallback(this, backCallback)
         webView.loadUrl(ASSET_URL)
     }
 
