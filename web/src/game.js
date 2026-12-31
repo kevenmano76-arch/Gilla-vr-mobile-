@@ -622,8 +622,10 @@ export class GillaGame {
     this.updateHandVisibility();
     if (this.mode !== 'two') {
       this.moveInput.right = { x: 0, y: 0 };
-      this.hands.left.stick = { x: 0, y: 0 };
-      this.hands.right.stick = { x: 0, y: 0 };
+      if (this.hands.left && this.hands.right) {
+        this.hands.left.stick = { x: 0, y: 0 };
+        this.hands.right.stick = { x: 0, y: 0 };
+      }
     }
   }
 
@@ -644,9 +646,9 @@ export class GillaGame {
     this.moveInput[side] = { x: safeNumber(value?.x), y: safeNumber(value?.y) };
     if (side === 'left' && this.mode === 'one') {
       // The same stick remains the directional controller in one-stick mode.
-    } else if (side === 'left' && this.mode === 'two') {
+    } else if (side === 'left' && this.mode === 'two' && this.hands.left) {
       this.hands.left.stick = { ...this.moveInput.left };
-    } else if (side === 'right' && this.mode === 'two') {
+    } else if (side === 'right' && this.mode === 'two' && this.hands.right) {
       this.hands.right.stick = { ...this.moveInput.right };
     }
   }
@@ -677,8 +679,10 @@ export class GillaGame {
     this.menuOpen = Boolean(open);
     this.moveInput.left = { x: 0, y: 0 };
     this.moveInput.right = { x: 0, y: 0 };
-    this.hands.left.stick = { x: 0, y: 0 };
-    this.hands.right.stick = { x: 0, y: 0 };
+    if (this.hands.left && this.hands.right) {
+      this.hands.left.stick = { x: 0, y: 0 };
+      this.hands.right.stick = { x: 0, y: 0 };
+    }
   }
 
   respawn() {
