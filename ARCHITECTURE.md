@@ -35,6 +35,6 @@
 
 - O servidor de salas é em memória e precisa ser hospedado para multiplayer entre dispositivos.
 - O APK de CI usa uma chave temporária de teste; não é uma assinatura de produção.
-- A release depende do sucesso real do CI de Chromium e do assembly Android. Física, microfone e duas instâncias em dispositivos Android reais ainda devem ser validados.
+- O CI `53054814949` validou os smoke tests de Chromium e o assembly Android antes da release `v1.2.0`. Física, microfone e duas instâncias em dispositivos Android reais ainda devem ser validados.
 - O botão Dono é temporário e deve ser removido depois da inspeção.
 - Meta Quest é um alvo posterior; esta versão é Android/mobile.

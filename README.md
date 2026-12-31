@@ -75,4 +75,4 @@ Os GLBs são carregados do pacote do aplicativo. As animações são geradas pel
 
 ## Validação
 
-Os testes locais de servidor (5/5) e de lógica/GLB (9/9), o bundle web e a preparação dos assets Android foram executados. Os testes de navegador cobrindo spawn, movimento, mão, Config, layout e Dono foram adicionados ao CI. **A compilação Android, os testes em Chromium e a release só devem ser considerados concluídos após o resultado real do CI.** Física, microfone e teste com dois dispositivos Android reais ainda exigem validação; esta versão não afirma zero erros em todos os dispositivos.
+Os testes locais de servidor (5/5) e de lógica/GLB/física (10/10), o bundle web e a preparação dos assets Android foram executados. O CI `53054814949` concluiu com sucesso, incluindo os smoke tests no Chromium (spawn, movimento, mão, Config, layout e Dono) e o assembly do APK assinado; a release `v1.2.0` foi publicada. Física, microfone e teste com dois dispositivos Android reais ainda exigem validação; esta versão não afirma zero erros em todos os dispositivos.
