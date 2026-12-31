@@ -136,10 +136,12 @@ func _one_stick_movement(delta: float) -> void:
 
 func _two_stick_movement(delta: float) -> void:
 	# O deslocamento das mãos gera locomoção; o stick também serve como fallback.
-	var hand_delta := (left_hand.last_displacement + right_hand.last_displacement) * 0.5
-	var local_delta := camera.global_transform.basis.inverse() * hand_delta
-	var hand_velocity := Vector3(-local_delta.x, 0.0, -local_delta.z) / maxf(delta, 0.001) * 0.7
-	var stick_average := (left_stick_input + right_stick_input) * 0.5
+	var hand_delta: Vector3 = (left_hand.last_displacement + right_hand.last_displacement) * 0.5
+	var local_delta: Vector3 = camera.global_transform.basis.inverse() * hand_delta
+	var hand_velocity: Vector3 = (
+		Vector3(-local_delta.x, 0.0, -local_delta.z) / maxf(delta, 0.001) * 0.7
+	)
+	var stick_average: Vector2 = (left_stick_input + right_stick_input) * 0.5
 	if hand_velocity.length() < 0.15 and absf(stick_average.y) > 0.1:
 		hand_velocity = (transform.basis * Vector3(stick_average.x, 0.0, stick_average.y)).normalized()
 		hand_velocity *= walk_speed * absf(stick_average.y)

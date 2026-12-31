@@ -110,7 +110,7 @@ func _make_lobby_collisions() -> void:
 	for mesh in lobby.find_children("*", "MeshInstance3D", true, false):
 		if mesh.mesh == null:
 			continue
-		var shape := mesh.mesh.create_trimesh_shape()
+		var shape: Shape3D = mesh.mesh.create_trimesh_shape()
 		if shape == null:
 			continue
 		var body := StaticBody3D.new()
@@ -161,8 +161,8 @@ func _find_safe_respawn() -> Vector3:
 			if is_zero_approx(radius) and step > 0:
 				continue
 			var angle := TAU * float(step) / 16.0
-			var x := cos(angle) * radius
-			var z := sin(angle) * radius
+			var x: float = cos(angle) * float(radius)
+			var z: float = sin(angle) * float(radius)
 			var floor_y := _raycast_floor(space, x, z)
 			if floor_y < -10000.0:
 				continue
