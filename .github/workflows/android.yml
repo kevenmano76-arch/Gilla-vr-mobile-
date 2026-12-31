@@ -166,7 +166,6 @@ jobs:
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
             --title "Gilla VR Mobile — Protótipo Android" \
-            --notes "Protótipo para testes. Build Android gerado pelo GitHub Actions. Algumas mecânicas ainda estão em implementação." \
-            --verify-tag
+            --notes "Protótipo para testes. Build Android gerado pelo GitHub Actions. Algumas mecânicas ainda estão em implementação."
           gh release view "$TAG" --repo "${{ github.repository }}" \
             --json url --jq .url
