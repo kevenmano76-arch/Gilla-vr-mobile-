@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   issues: write
 
 jobs:
@@ -70,6 +70,21 @@ jobs:
           cat build/import.log
           exit "$status"
 
+      - name: Smoke test Godot scene
+        shell: bash
+        run: |
+          set -u
+          /tmp/godot/Godot_v4.3-stable_linux.x86_64 \
+            --headless --path . --quit-after 120 \
+            > build/smoke.log 2>&1
+          status=$?
+          cat build/smoke.log
+          if grep -q "SCRIPT ERROR" build/smoke.log; then
+            echo "::error::Script errors during Godot smoke test"
+            exit 1
+          fi
+          exit "$status"
+
       - name: Create temporary Android keystore
         shell: bash
         run: |
@@ -112,6 +127,8 @@ jobs:
             echo '```text'
             echo '--- IMPORT LOG (LAST 120 LINES) ---'
             tail -120 build/import.log 2>/dev/null || true
+            echo '--- SMOKE LOG (LAST 120 LINES) ---'
+            tail -120 build/smoke.log 2>/dev/null || true
             echo '--- EXPORT LOG (LAST 160 LINES) ---'
             tail -160 build/export.log 2>/dev/null || true
             echo '--- EXPORT PRESET ---'
@@ -137,3 +154,19 @@ jobs:
           name: gilla-vr-mobile-apk
           path: build/gilla-vr-mobile.apk
           if-no-files-found: error
+
+      - name: Publish prototype release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v0.1.0-prototype-${{ github.run_id }}"
+          gh release create "$TAG" build/gilla-vr-mobile.apk \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "Gilla VR Mobile — Protótipo Android" \
+            --notes "Protótipo para testes. Build Android gerado pelo GitHub Actions. Algumas mecânicas ainda estão em implementação." \
+            --verify-tag
+          gh release view "$TAG" --repo "${{ github.repository }}" \
+            --json url --jq .url
