@@ -56,9 +56,16 @@ jobs:
           /tmp/godot/Godot_v4.3-stable_linux.x86_64 --version
 
       - name: Import Godot project
+        shell: bash
         run: |
+          set -u
+          mkdir -p build
           /tmp/godot/Godot_v4.3-stable_linux.x86_64 \
-            --headless --path . --editor --quit
+            --headless --verbose --path . --editor --quit \
+            > build/import.log 2>&1
+          status=$?
+          cat build/import.log
+          exit "$status"
 
       - name: Create temporary Android keystore
         shell: bash
@@ -79,7 +86,7 @@ jobs:
           set -u
           mkdir -p build
           /tmp/godot/Godot_v4.3-stable_linux.x86_64 \
-            --headless --path . --export-release "Android" \
+            --headless --verbose --path . --export-release "Android" \
             build/gilla-vr-mobile.apk > build/export.log 2>&1
           status=$?
           cat build/export.log
@@ -100,7 +107,12 @@ jobs:
           {
             echo "Build run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo '```text'
+            echo '--- IMPORT LOG ---'
+            cat build/import.log 2>/dev/null || true
+            echo '--- EXPORT LOG ---'
             cat build/export.log 2>/dev/null || true
+            echo '--- EXPORT PRESET ---'
+            cat export_presets.cfg
             echo '```'
           } > /tmp/gilla-build-error.md
           gh issue create \
