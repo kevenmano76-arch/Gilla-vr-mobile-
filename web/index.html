@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#10141d" />
-  <title>Gilla VR Mobile 1.2</title>
+  <title>Gilla VR Mobile 1.3</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -21,21 +21,20 @@
     <header id="hud">
       <div class="brand">
         <img src="./assets/logo.jpg" alt="Gilla" />
-        <span>GILLA VR <b>1.2</b></span>
+        <span>GILLA VR <b>1.3</b></span>
       </div>
       <div class="server-status" aria-live="polite">
         <span id="server-code">OFFLINE</span>
         <span id="timer">00:00</span>
       </div>
       <div class="hud-actions">
-        <button id="interact-button" class="hud-button hidden" type="button">Usar PC</button>
+        <button id="photo-button" class="hud-button" type="button" aria-label="Capturar foto do jogo">Foto</button>
         <button id="voice-button" class="hud-button" type="button" aria-pressed="false">Voz: off</button>
         <button id="settings-button" class="icon-button" type="button" aria-label="Configuração" title="Configuração">⚙</button>
       </div>
     </header>
 
     <div id="reticle" aria-hidden="true"><span></span></div>
-    <div id="interaction-hint" class="hidden">Perto do PC — toque em <b>Usar PC</b> ou pressione E</div>
 
     <section id="walk-controls" aria-label="Controles de movimento">
       <div id="left-cluster" class="control-cluster" data-layout-key="leftStick">
@@ -120,7 +119,7 @@
         <div class="settings-actions">
           <button id="layout-edit" type="button">Editar posição dos botões</button>
           <button id="increase-brightness" type="button">Aumentar luminosidade</button>
-          <button id="owner-button" class="temporary-owner" type="button" title="Botão temporário; será removido">Dono (temporário)</button>
+          <button id="owner-button" class="owner-button" type="button" title="Voe como observador sem mover o personagem">Dono</button>
           <button id="respawn-button" type="button">Respawn seguro</button>
           <button id="save-settings" class="primary" type="button">Salvar configurações</button>
         </div>
@@ -154,6 +153,10 @@
       </div>
       <div id="virtual-keyboard" aria-label="Teclado virtual"></div>
     </section>
+
+    <div id="photo-viewer" class="hidden" aria-label="Foto do jogo — toque para voltar">
+      <img id="photo-image" alt="Foto do jogo" />
+    </div>
 
     <div id="toast" role="status" aria-live="polite"></div>
     <div id="rotate-hint">Gire o celular na horizontal para jogar.</div>

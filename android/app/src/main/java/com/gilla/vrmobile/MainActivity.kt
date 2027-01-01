@@ -10,6 +10,7 @@ import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
@@ -38,6 +39,9 @@ class MainActivity : AppCompatActivity() {
         webView.settings.domStorageEnabled = true
         webView.settings.databaseEnabled = true
         webView.settings.mediaPlaybackRequiresUserGesture = false
+        // The bundled page has an HTTPS asset origin, while a LAN game server
+        // commonly uses HTTP/WS. Allow that explicit cleartext/WebSocket link.
+        webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         webView.settings.allowFileAccess = true
         webView.settings.allowContentAccess = false
         webView.setBackgroundColor(Color.BLACK)
@@ -56,9 +60,11 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                // Only the bundled game is allowed to navigate inside the WebView.
+                // Let HTTP(S) and WS(S) traffic reach the configured game
+                // server. The bundled assets and API requests must not be
+                // mistaken for external top-level navigation.
                 val uri = request?.url ?: return true
-                return !uri.toString().startsWith(ASSET_ORIGIN)
+                return uri.scheme !in setOf("http", "https", "ws", "wss")
             }
         }
         webView.webChromeClient = object : WebChromeClient() {

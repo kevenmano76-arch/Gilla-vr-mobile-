@@ -21,6 +21,7 @@ let currentPlayer = null;
 let toastTimer;
 let lookPointer = null;
 let lookLast = { x: 0, y: 0 };
+let photoOpen = false;
 
 function toast(message, error = false) {
   const element = byId('toast');
@@ -43,6 +44,28 @@ function addChat(message) {
   list.scrollTop = list.scrollHeight;
 }
 
+function openPhoto() {
+  if (!game?.ready || photoOpen) return;
+  const photo = game.capturePhoto();
+  if (!photo) {
+    toast('Não foi possível capturar a foto deste dispositivo.', true);
+    return;
+  }
+  photoOpen = true;
+  byId('photo-image').src = photo;
+  byId('photo-viewer').classList.remove('hidden');
+  document.body.classList.add('photo-open');
+  syncMenuState();
+}
+
+function closePhoto() {
+  if (!photoOpen) return;
+  photoOpen = false;
+  byId('photo-viewer').classList.add('hidden');
+  document.body.classList.remove('photo-open');
+  syncMenuState();
+}
+
 function updateServer(server, player) {
   currentServer = server;
   currentPlayer = player;
@@ -59,7 +82,7 @@ function updateVoiceButton() {
 }
 
 function syncMenuState() {
-  game?.setMenuOpen(settingsOpen || layoutEditing || Boolean(pcMenu?.isOpen));
+  game?.setMenuOpen(photoOpen || settingsOpen || layoutEditing || Boolean(pcMenu?.isOpen));
 }
 
 function updateModeUI() {
@@ -118,7 +141,7 @@ function applySettings(next, { persist = true } = {}) {
   byId('snap-angle-value').value = `${settings.snapAngle}°`;
   byId('brightness').value = settings.brightness;
   byId('brightness-value').value = settings.brightness.toFixed(1).replace('.', ',');
-  byId('owner-button').textContent = settings.ownerMode ? 'Dono: on (temporário)' : 'Dono (temporário)';
+  byId('owner-button').textContent = settings.ownerMode ? 'Dono: on' : 'Dono';
   byId('owner-button').setAttribute('aria-pressed', String(settings.ownerMode));
   byId('turn-buttons').checked = settings.turnButtons;
   byId('drag-look').checked = settings.dragLook;
@@ -181,7 +204,7 @@ async function toggleVoice() {
 }
 
 function openPC() {
-  if (!game?.ready || pcMenu?.isOpen) return;
+  if (!game?.ready || photoOpen || pcMenu?.isOpen) return;
   pcMenu.open();
 }
 
@@ -191,10 +214,12 @@ function closePC() {
 
 async function enterServer(result) {
   if (!result?.server || !result?.player) throw new Error('Resposta de entrada inválida.');
-  settings.serverUrl = normalizeServerUrl(settings.serverUrl, network.url);
+  const serverUrl = normalizeServerUrl(settings.serverUrl || network.url, '');
+  if (!serverUrl) throw new Error('Informe o endereço HTTP(S) do servidor.');
+  settings.serverUrl = serverUrl;
   settings.playerName = result.player.name || settings.playerName;
   saveSettings(settings);
-  network.setUrl(settings.serverUrl);
+  network.setUrl(serverUrl);
   network.authenticated = false;
   updateServer(result.server, result.player);
   pcMenu.close();
@@ -287,19 +312,29 @@ function setupLayoutDragging() {
 
 function setupLook() {
   const canvas = byId('game-canvas');
+  let lookStart = null;
   canvas.addEventListener('pointerdown', (event) => {
-    if (!settings.dragLook || game?.menuOpen || event.button > 0) return;
+    if (game?.menuOpen || event.button > 0) return;
     lookPointer = event.pointerId;
     lookLast = { x: event.clientX, y: event.clientY };
+    lookStart = { x: event.clientX, y: event.clientY, moved: false };
     canvas.setPointerCapture?.(event.pointerId);
   });
   canvas.addEventListener('pointermove', (event) => {
     if (lookPointer !== event.pointerId) return;
+    if (lookStart && Math.hypot(event.clientX - lookStart.x, event.clientY - lookStart.y) > 6) {
+      lookStart.moved = true;
+    }
     game?.look(event.clientX - lookLast.x, event.clientY - lookLast.y);
     lookLast = { x: event.clientX, y: event.clientY };
   });
   const stop = (event) => {
-    if (lookPointer === event.pointerId) lookPointer = null;
+    if (lookPointer !== event.pointerId) return;
+    const isTap = event.type === 'pointerup' && lookStart && !lookStart.moved;
+    lookPointer = null;
+    lookStart = null;
+    // A tap on the 3D marker opens the PC; a drag remains look/gesture input.
+    if (isTap) game?.tryInteractAt(event.clientX, event.clientY);
   };
   canvas.addEventListener('pointerup', stop);
   canvas.addEventListener('pointercancel', stop);
@@ -342,7 +377,7 @@ function setupUI() {
     const next = syncSettingsFromForm();
     next.ownerMode = !next.ownerMode;
     applySettings(next);
-    toast(next.ownerMode ? 'Dono ativado: voe e atravesse os colliders. Botão temporário.' : 'Dono desativado; respawn seguro restaurado.');
+    toast(next.ownerMode ? 'Dono ativado: voe como observador; o macaco permanece no lugar.' : 'Dono desativado; controle do personagem restaurado.');
   });
   byId('layout-edit').addEventListener('click', () => {
     if (layoutEditing) finishLayoutEditing(false);
@@ -356,7 +391,8 @@ function setupUI() {
   byId('respawn-button').addEventListener('click', () => game?.respawn());
   byId('turn-left').addEventListener('click', () => game?.snapTurn(-1));
   byId('turn-right').addEventListener('click', () => game?.snapTurn(1));
-  byId('interact-button').addEventListener('click', openPC);
+  byId('photo-button').addEventListener('click', openPhoto);
+  byId('photo-viewer').addEventListener('click', closePhoto);
   byId('voice-button').addEventListener('click', toggleVoice);
   byId('voice-enabled').addEventListener('change', async (event) => {
     if (event.target.checked !== Boolean(voice?.enabled)) await toggleVoice();
@@ -370,6 +406,10 @@ function setupUI() {
   });
 
   window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && photoOpen) {
+      closePhoto();
+      return;
+    }
     if (event.key === 'Escape' && layoutEditing) {
       finishLayoutEditing(false);
       return;
@@ -379,7 +419,7 @@ function setupUI() {
       closeSettings();
       return;
     }
-    if ((event.key === 'e' || event.key === 'E') && !event.repeat && game?.pcNear && !settingsOpen) {
+    if ((event.key === 'e' || event.key === 'E') && !event.repeat && game?.pcNear && !settingsOpen && !photoOpen) {
       openPC();
       return;
     }
@@ -389,6 +429,7 @@ function setupUI() {
   window.addEventListener('blur', () => game?.keys.clear());
 
   globalThis.GillaAndroidBack = () => {
+    if (photoOpen) { closePhoto(); return true; }
     if (layoutEditing) { finishLayoutEditing(false); return true; }
     if (pcMenu?.isOpen) { closePC(); return true; }
     if (settingsOpen) { closeSettings(); return true; }
@@ -397,7 +438,11 @@ function setupUI() {
 }
 
 async function boot() {
-  const webUrl = globalThis.location?.protocol === 'http:' || globalThis.location?.protocol === 'https:' ? globalThis.location.origin : '';
+  const hostedUrl = globalThis.location?.protocol === 'http:' || globalThis.location?.protocol === 'https:'
+    ? globalThis.location.origin
+    : '';
+  // appassets is only the APK's bundle origin, never a game-server fallback.
+  const webUrl = hostedUrl.includes('appassets.androidplatform.net') ? '' : hostedUrl;
   network = new GameNetwork({ url: normalizeServerUrl(settings.serverUrl, webUrl) });
   voice = new VoiceChat({
     network,
@@ -448,14 +493,14 @@ async function boot() {
       },
       onServer: updateServer,
       onChat: addChat,
-      onStatus: (message) => { byId('voice-button').title = message; },
+      onStatus: (message) => {
+        byId('voice-button').title = message;
+        if (/PC/i.test(message)) toast(message);
+      },
       onError: (error) => toast(error.message || error, true),
       onAudio: (samples) => voice.play(samples),
       onDisconnect: () => { network.authenticated = false; },
-      onPCProximity: (near) => {
-        byId('interact-button').classList.toggle('hidden', !near || pcMenu.isOpen || settingsOpen || layoutEditing);
-        byId('interaction-hint').classList.toggle('hidden', !near || pcMenu.isOpen || settingsOpen || layoutEditing);
-      },
+      onPCRequest: () => openPC(),
       onTimer: (seconds) => {
         byId('timer').textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
       },
@@ -471,6 +516,9 @@ async function boot() {
     settings,
     openPC,
     closePC,
+    openPhoto,
+    closePhoto,
+    isPhotoOpen: () => photoOpen,
     openSettings,
     closeSettings,
     startLayoutEditing,

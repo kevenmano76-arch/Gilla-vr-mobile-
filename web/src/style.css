@@ -41,7 +41,6 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 #reticle:before, #reticle:after { content: ""; position: absolute; background: #fff; box-shadow: 0 0 4px #000; }
 #reticle:before { width: 2px; height: 18px; left: 8px; top: 0; }
 #reticle:after { height: 2px; width: 18px; top: 8px; left: 0; }
-#interaction-hint { position: absolute; z-index: 8; left: 50%; bottom: 190px; transform: translateX(-50%); padding: 9px 14px; border-radius: 9px; background: var(--panel); border: 1px solid var(--cyan); font-size: 13px; white-space: nowrap; }
 
 #walk-controls { position: absolute; z-index: 7; inset: 0; min-height: 0; pointer-events: none; padding: 0; display: block; }
 .control-cluster { position: absolute; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: auto; transform: translateY(-100%); }
@@ -92,7 +91,7 @@ body.layout-editing .hand-controls, body.layout-editing .turn-controls { opacity
 .settings-actions button, .primary, .pc-content button.action { border: 1px solid var(--line); border-radius: 8px; background: #26364c; padding: 10px 12px; font-weight: 700; }
 .settings-actions .primary, .pc-content button.action { background: #347a9c; border-color: #8bd3ff77; }
 .help-text { color: var(--cyan); font-size: 12px; }
-.temporary-owner { border-color: #f59e0b88 !important; color: #ffd58a; }
+.owner-button { border-color: #f59e0b88 !important; color: #ffd58a; }
 #layout-toolbar { position: absolute; z-index: 45; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 8px; padding: 9px 12px; border: 1px solid var(--cyan); border-radius: 11px; background: var(--panel-solid); box-shadow: 0 8px 35px #000a; white-space: nowrap; }
 #layout-toolbar span { color: var(--cyan); font-size: 12px; }
 #layout-toolbar button { border: 1px solid var(--line); border-radius: 7px; background: #26364c; padding: 8px 10px; font-weight: 700; }
@@ -132,6 +131,10 @@ body.layout-editing .hand-controls, body.layout-editing .turn-controls { opacity
 .key-button:focus { background: var(--cyan); color: #10202a; }
 .key-button[data-key="BACK"], .key-button[data-key="ENTER"] { grid-column: span 2; background: #3c526e; }
 .key-button[data-key="ENTER"] { background: #347a9c; }
+#photo-viewer { position: absolute; z-index: 100; inset: 0; width: 100%; height: 100%; overflow: hidden; background: #111824; }
+#photo-viewer img { display: block; width: 100%; height: 100%; border: 0; object-fit: contain; }
+body.photo-open #app > :not(#photo-viewer) { display: none !important; }
+body.photo-open #photo-viewer { display: block !important; }
 #toast { position: absolute; z-index: 50; left: 50%; top: 78px; transform: translateX(-50%) translateY(-10px); max-width: min(560px, 90vw); padding: 10px 16px; border: 1px solid var(--cyan); border-radius: 9px; background: #14253a; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; text-align: center; }
 #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 #toast.error { border-color: var(--danger); background: #3b1d28; }
@@ -164,7 +167,6 @@ body.layout-editing .hand-controls, body.layout-editing .turn-controls { opacity
   #right-cluster { margin-right: 0; }
   #chat-panel { top: 62px; max-height: 150px; width: 260px; }
   #chat-messages { max-height: 70px; }
-  #interaction-hint { bottom: 155px; }
   .turn-controls button { min-width: 62px; min-height: 40px; }
   .pc-shell { grid-template-columns: 155px 1fr; height: calc(100% - 155px); }
   #pc-menu { padding: 10px; }

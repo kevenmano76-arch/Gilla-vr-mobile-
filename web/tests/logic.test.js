@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clampVector, nextNavigationElement } from '../src/controls.js';
 import { sanitizeSettings, normalizeServerUrl, loadSettings } from '../src/settings.js';
-import { handImpulseDeltaV, handPushForce, isGroundLevel } from '../src/physics.js';
+import { asHttpUrl, asWebSocketUrl } from '../src/network.js';
+import { combineAnalogInputs, isGroundLevel } from '../src/physics.js';
 
 test('analógico limita o vetor sem perder a direção', () => {
   const value = clampVector(3, 4);
@@ -25,18 +26,26 @@ test('URL do servidor aceita HTTP e WebSocket', () => {
   assert.equal(normalizeServerUrl('wss://example.com'), 'wss://example.com');
 });
 
+test('HTTP e WebSocket convertem a mesma URL do servidor', () => {
+  assert.equal(asHttpUrl('localhost:8080'), 'http://localhost:8080');
+  assert.equal(asWebSocketUrl('http://localhost:8080'), 'ws://localhost:8080');
+  assert.equal(asHttpUrl('wss://example.com/ws'), 'https://example.com');
+  assert.equal(asWebSocketUrl('https://example.com'), 'wss://example.com');
+  assert.equal(asWebSocketUrl('ws://localhost:8080/ws'), 'ws://localhost:8080');
+});
+
 test('spawn aceita o chão e rejeita teto ou mobília alta', () => {
   assert.equal(isGroundLevel(0.011, 0), true);
   assert.equal(isGroundLevel(7, 0), false);
   assert.equal(isGroundLevel(0.8, 0), false);
 });
 
-test('força e impulso da mão são proporcionais e limitados', () => {
-  assert.equal(handPushForce(0.5, 0), 0.5);
-  assert.equal(handPushForce(0, 2), 0.5);
-  assert.equal(handPushForce(2, 20), 1);
-  assert.ok(handImpulseDeltaV(1) > handImpulseDeltaV(0.25));
-  assert.equal(handImpulseDeltaV(99), 1.25 * 0.55);
+test('os analógicos andam diretamente sem exigir puxada para baixo', () => {
+  assert.deepEqual(combineAnalogInputs({ x: 0, y: -1 }, { x: 0, y: 0 }), { x: 0, y: -1 });
+  assert.deepEqual(combineAnalogInputs({ x: 0, y: -1 }, { x: 0, y: -1 }), { x: 0, y: -1 });
+  assert.deepEqual(combineAnalogInputs({ x: 0, y: 1 }, { x: 0, y: 0 }), { x: 0, y: 1 });
+  const diagonal = combineAnalogInputs({ x: 1, y: 1 }, { x: 0, y: 0 });
+  assert.ok(Math.hypot(diagonal.x, diagonal.y) <= 1.000001);
 });
 
 test('configurações novas preservam posições salvas e limitam luminosidade', () => {

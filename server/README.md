@@ -1,4 +1,4 @@
-# Servidor Gilla 1.2
+# Servidor Gilla 1.3
 
 Node.js em memória, sem banco de dados.
 

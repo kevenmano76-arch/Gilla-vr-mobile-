@@ -1,28 +1,53 @@
 import { normalizeServerUrl } from './settings.js';
 
-function asWebSocketUrl(value) {
-  const normalized = normalizeServerUrl(value);
+function baseUrl(value) {
+  return normalizeServerUrl(value, '')
+    .replace(/\/ws\/?$/i, '')
+    .replace(/\/+$/, '');
+}
+
+export function asHttpUrl(value) {
+  const normalized = baseUrl(value);
   if (!normalized) return '';
-  if (normalized.startsWith('wss://') || normalized.startsWith('ws://')) return normalized;
+  return normalized.replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:');
+}
+
+export function asWebSocketUrl(value) {
+  const normalized = baseUrl(value);
+  if (!normalized) return '';
+  if (/^wss?:\/\//i.test(normalized)) return normalized;
   return normalized.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
 }
 
 export class GameNetwork {
   constructor({ url = '', handlers = {} } = {}) {
-    this.url = normalizeServerUrl(url);
+    this.url = normalizeServerUrl(url, '');
     this.handlers = handlers;
     this.socket = null;
     this.auth = null;
     this.connected = false;
+    this.authenticated = false;
     this.manualClose = false;
+    this.connectionId = 0;
   }
 
   setUrl(url) {
-    this.url = normalizeServerUrl(url);
+    const next = normalizeServerUrl(url, '');
+    if (next === this.url) return;
+    this.url = next;
+    this.auth = null;
+    this.connected = false;
+    this.authenticated = false;
+    // Ignore the old socket's close event after changing servers. A subsequent
+    // connect() creates a fresh connection id and authentication exchange.
+    this.connectionId += 1;
+    const previous = this.socket;
+    this.socket = null;
+    previous?.close();
   }
 
   async request(path, options = {}) {
-    const base = normalizeServerUrl(this.url);
+    const base = asHttpUrl(this.url);
     if (!base) throw new Error('Informe o endereço do servidor.');
     const response = await fetch(`${base.replace(/\/$/, '')}${path}`, {
       ...options,
@@ -47,37 +72,60 @@ export class GameNetwork {
   }
 
   connect(auth) {
-    this.auth = auth;
-    this.manualClose = false;
+    if (!auth?.code || !auth?.playerId || !auth?.token) {
+      throw new Error('Dados de autenticação incompletos.');
+    }
     const socketUrl = asWebSocketUrl(this.url);
     if (!socketUrl) throw new Error('Informe o endereço do servidor antes de entrar.');
-    if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) {
-      this.socket.close();
+    this.auth = auth;
+    this.manualClose = false;
+    this.connected = false;
+    this.authenticated = false;
+    const connectionId = ++this.connectionId;
+    const previous = this.socket;
+    if (previous && (previous.readyState === WebSocket.OPEN || previous.readyState === WebSocket.CONNECTING)) {
+      previous.close();
     }
-    this.socket = new WebSocket(`${socketUrl.replace(/\/$/, '')}/ws`);
-    this.socket.addEventListener('open', () => {
+    const socket = new WebSocket(`${socketUrl.replace(/\/$/, '')}/ws`);
+    socket.binaryType = 'arraybuffer';
+    this.socket = socket;
+    const isCurrent = () => this.socket === socket && this.connectionId === connectionId;
+    socket.addEventListener('open', () => {
+      if (!isCurrent()) return;
       this.connected = true;
       this.handlers.onStatus?.('Conectando à sala…');
-      this.socket.send(JSON.stringify({ type: 'authenticate', ...auth }));
+      socket.send(JSON.stringify({ type: 'authenticate', ...auth }));
     });
-    this.socket.addEventListener('message', (event) => {
+    socket.addEventListener('message', (event) => {
+      if (!isCurrent()) return;
       if (typeof event.data !== 'string') {
-        this.handlers.onAudio?.(new Int16Array(event.data));
+        if (typeof Blob !== 'undefined' && event.data instanceof Blob) {
+          event.data.arrayBuffer().then((buffer) => {
+            if (isCurrent()) this.handlers.onAudio?.(new Int16Array(buffer));
+          }).catch(() => {});
+        } else if (event.data) {
+          this.handlers.onAudio?.(new Int16Array(event.data));
+        }
         return;
       }
       let message;
       try { message = JSON.parse(event.data); } catch { return; }
+      if (message.type === 'welcome') this.authenticated = true;
       this.handleMessage(message);
     });
-    this.socket.addEventListener('close', () => {
+    socket.addEventListener('close', () => {
+      if (!isCurrent()) return;
       this.connected = false;
+      this.authenticated = false;
       this.handlers.onStatus?.(this.manualClose ? 'Desconectado.' : 'Conexão encerrada.');
       this.handlers.onDisconnect?.();
     });
-    this.socket.addEventListener('error', () => {
+    socket.addEventListener('error', () => {
+      if (!isCurrent()) return;
+      this.authenticated = false;
       this.handlers.onStatus?.('Não foi possível conectar ao servidor.');
     });
-    return this.socket;
+    return socket;
   }
 
   handleMessage(message) {
@@ -102,6 +150,7 @@ export class GameNetwork {
         this.handlers.onVoice?.(message);
         break;
       case 'error':
+        this.authenticated = false;
         this.handlers.onError?.(new Error(message.error || 'Erro do servidor.'));
         break;
       default:
@@ -115,20 +164,24 @@ export class GameNetwork {
     return true;
   }
 
-  sendState(state) { return this.send({ type: 'state', state }); }
-  sendChat(text) { return this.send({ type: 'chat', text: String(text || '').slice(0, 240) }); }
-  sendVoice(level, active) { return this.send({ type: 'voice', level: Number(level) || 0, active: Boolean(active) }); }
+  sendState(state) { return this.authenticated && this.send({ type: 'state', state }); }
+  sendChat(text) { return this.authenticated && this.send({ type: 'chat', text: String(text || '').slice(0, 240) }); }
+  sendVoice(level, active) { return this.authenticated && this.send({ type: 'voice', level: Number(level) || 0, active: Boolean(active) }); }
 
   sendAudio(samples) {
-    if (this.socket?.readyState !== WebSocket.OPEN || !samples?.length) return false;
-    this.socket.send(samples.buffer);
+    if (!this.authenticated || this.socket?.readyState !== WebSocket.OPEN || !samples?.length) return false;
+    const buffer = samples.buffer.slice(samples.byteOffset, samples.byteOffset + samples.byteLength);
+    this.socket.send(buffer);
     return true;
   }
 
   disconnect() {
     this.manualClose = true;
-    this.socket?.close();
+    this.connectionId += 1;
+    const socket = this.socket;
     this.socket = null;
     this.connected = false;
+    this.authenticated = false;
+    socket?.close();
   }
 }

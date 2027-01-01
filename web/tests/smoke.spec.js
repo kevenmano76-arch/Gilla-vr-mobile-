@@ -27,6 +27,33 @@ test('carrega os GLBs e alterna os controles sem erros de JavaScript', async ({ 
   expect(state.ready).toBe(true);
   expect(state.colliders).toBeGreaterThan(0);
   expect(state.localHandMeshes).toBeGreaterThan(0);
+  const orientation = await page.evaluate(() => {
+    const game = window.Gilla.game;
+    const alignments = [];
+    for (const yaw of [0, 1.2, -2.4]) {
+      game.yaw = yaw;
+      game.pitch = 0;
+      game.avatarYaw = yaw + Math.PI;
+      game.updateCamera();
+      game.updateLocalAvatar(1);
+      game.scene.updateMatrixWorld(true);
+      const head = game.localAvatar.bones.head_03.getWorldPosition(game.camera.position.clone());
+      const left = game.localAvatar.bones.eye_L_04.getWorldPosition(game.camera.position.clone());
+      const right = game.localAvatar.bones.eye_R_05.getWorldPosition(game.camera.position.clone());
+      const avatarForward = left.add(right).multiplyScalar(0.5).sub(head);
+      avatarForward.y = 0;
+      avatarForward.normalize();
+      const cameraForward = game.camera.getWorldDirection(game.camera.position.clone());
+      cameraForward.y = 0;
+      cameraForward.normalize();
+      alignments.push(avatarForward.dot(cameraForward));
+    }
+    game.yaw = 0;
+    game.avatarYaw = Math.PI;
+    game.updateCamera();
+    return Math.min(...alignments);
+  });
+  expect(orientation).toBeGreaterThan(0.95);
 
   await page.locator('#settings-button').click();
   await page.locator('#mode-select').selectOption('two');
@@ -52,7 +79,7 @@ test('carrega os GLBs e alterna os controles sem erros de JavaScript', async ({ 
   expect(errors).toEqual([]);
 });
 
-test('1.2 Config, layout, luminosidade e Dono funcionam', async ({ page }) => {
+test('1.3 Config, layout, luminosidade e Dono funcionam', async ({ page }) => {
   const errors = await boot(page);
   await page.locator('#settings-button').click();
   const brightness = await page.evaluate(() => window.Gilla.settings.brightness);
@@ -61,6 +88,8 @@ test('1.2 Config, layout, luminosidade e Dono funcionam', async ({ page }) => {
   await page.locator('#owner-button').click();
   expect(await page.evaluate(() => window.Gilla.getState().ownerMode)).toBe(true);
   expect(await page.evaluate(() => window.Gilla.game.playerBody.collisionResponse)).toBe(false);
+  expect(await page.evaluate(() => window.Gilla.game.localAvatar.wrapper.visible)).toBe(true);
+  expect(await page.evaluate(() => window.Gilla.game.localAvatar.originalMeshes.some((mesh) => mesh.visible))).toBe(true);
   await page.locator('#owner-button').click();
   expect(await page.evaluate(() => window.Gilla.getState().ownerMode)).toBe(false);
 
@@ -82,7 +111,7 @@ test('1.2 Config, layout, luminosidade e Dono funcionam', async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-test('spawn, movimento nos dois modos e impulso da mão funcionam', async ({ page }) => {
+test('spawn e movimento direto nos dois modos não dependem de impulso da mão', async ({ page }) => {
   const errors = await boot(page);
   const initial = await page.evaluate(() => window.Gilla.getState());
   expect(initial.respawn[1]).toBeLessThan(1);
@@ -120,11 +149,24 @@ test('spawn, movimento nos dois modos e impulso da mão funcionam', async ({ pag
     const game = window.Gilla.game;
     game.respawn();
     game.yaw = 0;
+    game.setMoveInput('left', { x: 0, y: 0 });
+    game.setMoveInput('right', { x: 0, y: -1 });
+  });
+  const oneStickBefore = await page.evaluate(() => window.Gilla.getState().position);
+  await page.waitForTimeout(450);
+  const oneStickAfter = await page.evaluate(() => window.Gilla.getState().position);
+  expect(oneStickAfter[2]).toBeLessThan(oneStickBefore[2] - 0.05);
+
+  await page.evaluate(() => {
+    const game = window.Gilla.game;
+    game.respawn();
+    game.yaw = 0;
     game.setMoveInput('left', { x: 0, y: 1 });
     game.setMoveInput('right', { x: 0, y: 0 });
   });
-  await expect.poll(() => page.evaluate(() => window.Gilla.getState().handPushCount), { timeout: 6000 }).toBeGreaterThan(0);
-  expect(await page.evaluate(() => window.Gilla.getState().lastHandImpulse.deltaVelocity)).toBeGreaterThan(0);
+  await page.waitForTimeout(900);
+  expect(await page.evaluate(() => window.Gilla.getState().handPushCount)).toBe(0);
+  expect(await page.evaluate(() => window.Gilla.getState().lastHandImpulse)).toBeNull();
   expect(await page.evaluate(() => window.Gilla.game.localArmMeshes.every((arm) => arm.mesh.visible))).toBe(true);
   expect(errors).toEqual([]);
 });
@@ -167,5 +209,106 @@ test('dedos, cor com Enter, servidor e chat funcionam', async ({ page }) => {
   await page.locator('#chat-input').fill('teste de chat');
   await page.locator('#chat-form button').click();
   await expect(page.locator('#chat-messages')).toContainText('teste de chat');
+  expect(errors).toEqual([]);
+});
+
+test('Dono move a câmera sem mover o corpo e mantém o macaco visível', async ({ page }) => {
+  const errors = await boot(page);
+  await page.evaluate(() => {
+    const game = window.Gilla.game;
+    game.setMenuOpen(false);
+    game.setOwnerMode(true, { respawn: false });
+    game.setMoveInput('left', { x: 0, y: -1 });
+  });
+  const before = await page.evaluate(() => window.Gilla.getState());
+  await page.waitForTimeout(500);
+  const after = await page.evaluate(() => window.Gilla.getState());
+  expect(after.ownerMode).toBe(true);
+  expect(Math.hypot(
+    after.position[0] - before.position[0],
+    after.position[1] - before.position[1],
+    after.position[2] - before.position[2],
+  )).toBeLessThan(0.001);
+  expect(Math.hypot(
+    after.cameraPosition[0] - before.cameraPosition[0],
+    after.cameraPosition[1] - before.cameraPosition[1],
+    after.cameraPosition[2] - before.cameraPosition[2],
+  )).toBeGreaterThan(0.05);
+  expect(after.avatarVisible).toBe(true);
+  expect(await page.evaluate(() => window.Gilla.game.localAvatar.originalMeshes.some((mesh) => mesh.visible))).toBe(true);
+  await page.evaluate(() => {
+    const game = window.Gilla.game;
+    game.setMoveInput('left', { x: 0, y: 0 });
+    game.setOwnerMode(false, { respawn: false });
+  });
+  expect(await page.evaluate(() => window.Gilla.game.playerBody.collisionResponse)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('marcador do PC está no mundo 3D e foto não mostra interface', async ({ page }) => {
+  const errors = await boot(page);
+  const marker = await page.evaluate(() => {
+    const game = window.Gilla.game;
+    return {
+      exists: Boolean(game.pcMarker),
+      visible: Boolean(game.pcMarker?.visible),
+      hudButton: Boolean(document.getElementById('interact-button')),
+      markerPosition: game.pcMarker?.position.toArray(),
+      computerPosition: game.computerPosition?.toArray(),
+    };
+  });
+  expect(marker.exists).toBe(true);
+  expect(marker.visible).toBe(true);
+  expect(marker.hudButton).toBe(false);
+  expect(marker.markerPosition).toHaveLength(3);
+  expect(marker.computerPosition).toHaveLength(3);
+
+  const interaction = await page.evaluate(() => {
+    const game = window.Gilla.game;
+    const marker = game.pcMarker;
+    game.camera.position.set(marker.position.x, marker.position.y, marker.position.z + 3);
+    game.camera.lookAt(marker.position);
+    game.camera.updateMatrixWorld();
+    game.scene.updateMatrixWorld(true);
+    game.pcNear = true;
+    game.menuOpen = false;
+    const projected = marker.position.clone().project(game.camera);
+    const rect = game.canvas.getBoundingClientRect();
+    let requested = false;
+    game.callbacks.onPCRequest = () => { requested = true; };
+    const hit = game.tryInteractAt(
+      rect.left + (projected.x + 1) * rect.width / 2,
+      rect.top + (1 - projected.y) * rect.height / 2,
+    );
+    return { hit, requested };
+  });
+  expect(interaction.hit).toBe(true);
+  expect(interaction.requested).toBe(true);
+
+  await page.locator('#photo-button').click();
+  await expect(page.locator('#photo-viewer')).toBeVisible();
+  await expect(page.locator('#hud')).toBeHidden();
+  await expect.poll(() => page.evaluate(() => document.getElementById('photo-image').naturalWidth)).toBeGreaterThan(0);
+  const photo = await page.evaluate(() => {
+    const image = document.getElementById('photo-image');
+    const canvas = document.getElementById('game-canvas');
+    return {
+      open: window.Gilla.isPhotoOpen(),
+      source: image.src,
+      width: image.naturalWidth,
+      height: image.naturalHeight,
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height,
+      objectFit: getComputedStyle(image).objectFit,
+    };
+  });
+  expect(photo.open).toBe(true);
+  expect(photo.source.startsWith('data:image/png')).toBe(true);
+  expect(photo.width).toBe(photo.canvasWidth);
+  expect(photo.height).toBe(photo.canvasHeight);
+  expect(photo.objectFit).toBe('contain');
+  await page.locator('#photo-viewer').click();
+  await expect(page.locator('#photo-viewer')).toBeHidden();
+  await expect(page.locator('#hud')).toBeVisible();
   expect(errors).toEqual([]);
 });

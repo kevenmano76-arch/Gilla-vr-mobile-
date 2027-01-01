@@ -139,10 +139,8 @@ export class PCMenu {
 
   syncNetwork() {
     const url = valueOf('pc-server-url', this.settings.serverUrl);
-    if (url) {
-      this.settings.serverUrl = url;
-      this.network.setUrl(url);
-    }
+    this.settings.serverUrl = url;
+    this.network.setUrl(url);
   }
 
   async refreshServers() {

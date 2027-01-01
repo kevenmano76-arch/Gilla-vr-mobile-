@@ -1,4 +1,4 @@
-name: Build Gilla VR Mobile 1.2
+name: Build Gilla VR Mobile 1.3
 
 on:
   push:
@@ -80,7 +80,7 @@ jobs:
           } > /tmp/gilla-browser-error.md
           gh issue create \
             --repo "${{ github.repository }}" \
-            --title "Gilla 1.2 browser smoke ${{ github.run_id }}" \
+            --title "Gilla 1.3 browser smoke ${{ github.run_id }}" \
             --body-file /tmp/gilla-browser-error.md
 
       - name: Setup Java 17
@@ -150,10 +150,10 @@ jobs:
           tail -240 build/gradle.log
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           set -euo pipefail
-          cp android/app/build/outputs/apk/release/app-release.apk build/gilla-vr-mobile-1.2.apk
-          test -s build/gilla-vr-mobile-1.2.apk
+          cp android/app/build/outputs/apk/release/app-release.apk build/gilla-vr-mobile-1.3.apk
+          test -s build/gilla-vr-mobile-1.3.apk
           if [ -x "$ANDROID_HOME/build-tools/34.0.0/aapt" ]; then
-            "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging build/gilla-vr-mobile-1.2.apk | head -n 8
+            "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging build/gilla-vr-mobile-1.3.apk | head -n 8
           fi
 
       - name: Report Android build failure
@@ -171,14 +171,14 @@ jobs:
           } > /tmp/gilla-android-error.md
           gh issue create \
             --repo "${{ github.repository }}" \
-            --title "Gilla 1.2 Android build ${{ github.run_id }}" \
+            --title "Gilla 1.3 Android build ${{ github.run_id }}" \
             --body-file /tmp/gilla-android-error.md
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gilla-vr-mobile-1.2-apk
-          path: build/gilla-vr-mobile-1.2.apk
+          name: gilla-vr-mobile-1.3-apk
+          path: build/gilla-vr-mobile-1.3.apk
           if-no-files-found: error
 
       - name: Upload CI logs
@@ -193,22 +193,22 @@ jobs:
             web/playwright-report/
           if-no-files-found: warn
 
-      - name: Publish Gilla VR Mobile 1.2 release
+      - name: Publish Gilla VR Mobile 1.3 release
         if: success()
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          TAG="v1.2.0"
+          TAG="v1.3.0"
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" build/gilla-vr-mobile-1.2.apk \
+            gh release upload "$TAG" build/gilla-vr-mobile-1.3.apk \
               --repo "${{ github.repository }}" --clobber
           else
-            gh release create "$TAG" build/gilla-vr-mobile-1.2.apk \
+            gh release create "$TAG" build/gilla-vr-mobile-1.3.apk \
               --repo "${{ github.repository }}" \
               --target "${{ github.sha }}" \
-              --title "Gilla VR Mobile 1.2" \
-              --notes "1.2: spawn no nível do lobby, movimento nos modos um e dois, impulso da mão proporcional à força, braços do GLB, dedos e layout corrigidos, luminosidade e botão temporário Dono. Build validado pelo CI; física, microfone e teste com dois dispositivos Android reais ainda são necessários."
+              --title "Gilla VR Mobile 1.3" \
+              --notes "1.3: multiplayer HTTP/WS no Android, movimento direto nos modos um e dois sem impulso da mão, câmera primeira pessoa e orientação do avatar, Dono como observador com macaco visível, marcador 3D do PC e foto sem HUD. Build validado pelo CI; física, microfone e teste com dois dispositivos Android reais ainda são necessários."
           fi
           gh release view "$TAG" --repo "${{ github.repository }}" --json url --jq .url

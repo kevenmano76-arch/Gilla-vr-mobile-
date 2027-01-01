@@ -2,11 +2,14 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import * as CANNON from 'cannon-es';
-import { handImpulseDeltaV, handPushForce, isGroundLevel } from './physics.js';
+import { combineAnalogInputs, isGroundLevel } from './physics.js';
 
 const PLAYER_HEIGHT = 1.8;
 const EYE_HEIGHT = 1.55;
-const WALK_SPEED = 3.4;
+const WALK_SPEED = 4.6;
+const OWNER_SPEED = 6;
+// The supplied GLB faces +Z; a three.js camera faces -Z at yaw zero.
+const AVATAR_YAW_OFFSET = Math.PI;
 const HAND_RADIUS = 0.105;
 const UP = new THREE.Vector3(0, 1, 0);
 const DOWN = new THREE.Vector3(0, -1, 0);
@@ -48,6 +51,11 @@ function threeToCannon(value) {
 
 function damp(current, target, lambda, delta) {
   return THREE.MathUtils.lerp(current, target, 1 - Math.exp(-lambda * delta));
+}
+
+function dampAngle(current, target, lambda, delta) {
+  const difference = Math.atan2(Math.sin(target - current), Math.cos(target - current));
+  return current + difference * (1 - Math.exp(-lambda * delta));
 }
 
 function safeNumber(value, fallback = 0) {
@@ -198,6 +206,51 @@ function makeLabel(text) {
   return sprite;
 }
 
+function createPcMarker() {
+  const material = new THREE.SpriteMaterial({
+    color: 0x8bd3ff,
+    transparent: true,
+    depthTest: false,
+  });
+  // A canvas sprite keeps the marker in the 3D world. The fallback colour is
+  // useful in non-DOM physics tests, where there is no canvas 2D context.
+  if (globalThis.document?.createElement) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 128;
+    const context = canvas.getContext('2d');
+    if (context) {
+      context.fillStyle = 'rgba(8, 20, 34, .94)';
+      if (typeof context.roundRect === 'function') {
+        context.beginPath();
+        context.roundRect(3, 3, 506, 122, 24);
+        context.fill();
+      } else {
+        context.fillRect(3, 3, 506, 122);
+      }
+      context.strokeStyle = '#8bd3ff';
+      context.lineWidth = 5;
+      context.strokeRect(5, 5, 502, 118);
+      context.fillStyle = '#eaf7ff';
+      context.font = 'bold 48px system-ui';
+      context.textAlign = 'center';
+      context.textBaseline = 'middle';
+      context.fillText('USAR PC', 256, 65);
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      material.map = texture;
+      material.color.set(0xffffff);
+      material.needsUpdate = true;
+    }
+  }
+  const marker = new THREE.Sprite(material);
+  marker.name = 'PC_world_marker';
+  marker.scale.set(1.5, 0.375, 1);
+  marker.renderOrder = 30;
+  marker.userData.isPCMarker = true;
+  return marker;
+}
+
 function createFallbackHand(side, color) {
   const group = new THREE.Group();
   const material = new THREE.MeshStandardMaterial({ color, roughness: 0.72 });
@@ -231,12 +284,22 @@ export class GillaGame {
     this.moveInput = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
     this.yaw = 0;
     this.pitch = 0;
-    this.handMotion = new THREE.Vector3();
-    this.pendingImpulse = new CANNON.Vec3();
+    this.avatarYaw = AVATAR_YAW_OFFSET;
     this.keyboardMove = { x: 0, y: 0 };
+    // Kept as read-only diagnostics for older integrations. Ground contact no
+    // longer creates a player impulse in 1.3.
     this.lastHandImpulse = null;
     this.handPushCount = 0;
     this.ownerMode = Boolean(settings.ownerMode);
+    this.ownerInitialized = false;
+    this.ownerYaw = 0;
+    this.ownerPitch = 0;
+    this.ownerCameraPosition = new THREE.Vector3();
+    this.ownerVelocity = new THREE.Vector3();
+    this.ownerReturnPosition = new THREE.Vector3();
+    this.ownerReturnYaw = 0;
+    this.ownerReturnPitch = 0;
+    this.pcNear = false;
     this.spawnGroundY = 0;
     this.lastNetworkSend = 0;
     this.elapsed = 0;
@@ -249,7 +312,15 @@ export class GillaGame {
   }
 
   async init() {
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: true,
+      powerPreference: 'high-performance',
+      // The photo action renders synchronously before reading the canvas. Keep
+      // the drawing buffer as well so Android WebView captures are reliable.
+      preserveDrawingBuffer: true,
+      alpha: false,
+    });
     this.renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio || 1, 1.5));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -327,6 +398,8 @@ export class GillaGame {
     this.lobby.updateMatrixWorld(true);
     this.lobbyBounds = new THREE.Box3().setFromObject(this.lobby);
     this.lobby.traverse((object) => {
+      // Computer can be a group in some exports of the supplied GLB.
+      if (object.name === 'Computer' && !this.computer) this.computer = object;
       if (!object.isMesh) return;
       this.collisionMeshes.push(object);
       const materials = Array.isArray(object.material) ? object.material : [object.material];
@@ -335,13 +408,25 @@ export class GillaGame {
         material.side = THREE.DoubleSide;
         material.needsUpdate = true;
       }
-      if (object.name === 'Computer') this.computer = object;
     });
     if (this.computer) {
       this.computer.updateWorldMatrix(true, true);
-      this.computerPosition = new THREE.Box3().setFromObject(this.computer).getCenter(new THREE.Vector3());
+      this.computerBox = new THREE.Box3().setFromObject(this.computer);
+      this.computerPosition = this.computerBox.getCenter(new THREE.Vector3());
     } else {
+      this.computerBox = null;
       this.computerPosition = new THREE.Vector3(0, 1, -5);
+    }
+    if (this.scene && !this.pcMarker) {
+      this.pcMarker = createPcMarker();
+      const computerHeight = this.computerBox
+        ? this.computerBox.getSize(new THREE.Vector3()).y
+        : 1;
+      this.pcMarker.position.copy(this.computerPosition).add(
+        new THREE.Vector3(0, Math.max(0.75, computerHeight * 0.5 + 0.35), 0),
+      );
+      this.pcMarkerBasePosition = this.pcMarker.position.clone();
+      this.scene.add(this.pcMarker);
     }
   }
 
@@ -542,6 +627,8 @@ export class GillaGame {
   createLocalAvatar() {
     this.localAvatar = this.makeAvatar(this.characterTemplate, { local: true });
     this.localAvatar.wrapper.position.copy(this.respawnPoint);
+    this.localAvatar.wrapper.rotation.y = this.avatarYaw;
+    this.localAvatar.originalMeshes = [];
     this.localHandMeshes = [];
     this.localArmMeshes = [];
     const clonedMeshes = new Map();
@@ -568,6 +655,7 @@ export class GillaGame {
       if (!source.isSkinnedMesh) return;
       const cloned = clonedMeshes.get(source.name);
       if (!cloned) return;
+      this.localAvatar.originalMeshes.push(cloned);
       for (const side of ['L', 'R']) {
         const hand = addExtractedMesh(source, cloned, side, 'hand', HAND_BONES[side]);
         if (hand) this.localHandMeshes.push(hand);
@@ -578,10 +666,12 @@ export class GillaGame {
     });
     // Never replace the supplied character with a placeholder. If a future GLB
     // lacks usable weights, retain its original skinned meshes instead.
-    if (this.localHandMeshes.length < 2 || this.localArmMeshes.length < 2) {
+    this.localAvatar.hasExtractedMeshes = this.localHandMeshes.length >= 2 && this.localArmMeshes.length >= 2;
+    if (!this.localAvatar.hasExtractedMeshes) {
       for (const cloned of clonedMeshes.values()) cloned.visible = true;
     }
     this.setColor(this.settings.color);
+    this.updateHandVisibility();
   }
 
   createHands() {
@@ -605,11 +695,9 @@ export class GillaGame {
         previous: cannonToThree(body.position),
         stick: { x: 0, y: 0 },
         fallback: null,
-        lastPushAt: -Infinity,
         groundContact: false,
       };
       this.hands[side] = hand;
-      body.addEventListener('collide', (event) => this.onHandCollide(side, event));
     }
     this.updateHandVisibility();
   }
@@ -714,12 +802,11 @@ export class GillaGame {
   }
 
   setSettings(settings) {
-    const wasOwner = this.ownerMode;
     this.settings = settings;
     this.mode = settings.mode === 'two' ? 'two' : 'one';
     this.setColor(settings.color);
     this.applyBrightness();
-    this.setOwnerMode(Boolean(settings.ownerMode), { respawn: wasOwner && !settings.ownerMode });
+    this.setOwnerMode(Boolean(settings.ownerMode), { respawn: false });
     this.updateHandVisibility();
     if (this.mode !== 'two') {
       this.moveInput.right = { x: 0, y: 0 };
@@ -731,26 +818,59 @@ export class GillaGame {
   }
 
   setOwnerMode(enabled, { respawn = true } = {}) {
-    this.ownerMode = Boolean(enabled);
-    this.settings.ownerMode = this.ownerMode;
+    const next = Boolean(enabled);
+    const entering = next && (!this.ownerMode || !this.ownerInitialized);
+    const leaving = !next && (this.ownerMode || this.ownerInitialized);
+    if (entering && this.playerBody && this.camera) {
+      // Save the player, not the flying camera. The body stays frozen while the
+      // observer moves independently through the lobby.
+      this.ownerReturnPosition.copy(cannonToThree(this.playerBody.position));
+      this.ownerReturnYaw = this.yaw;
+      this.ownerReturnPitch = this.pitch;
+      this.ownerCameraPosition.copy(this.camera.position);
+      this.ownerYaw = this.yaw;
+      this.ownerPitch = this.pitch;
+      this.ownerVelocity.set(0, 0, 0);
+      this.ownerInitialized = true;
+    }
+    this.ownerMode = next;
+    this.settings.ownerMode = next;
     const body = this.playerBody;
     if (body) {
-      if (this.ownerMode) {
+      if (next) {
         body.type = CANNON.Body.KINEMATIC;
         body.collisionResponse = false;
         body.collisionFilterMask = 0;
         body.velocity.setZero();
         body.angularVelocity.setZero();
+        if (this.ownerInitialized) body.position.copy(threeToCannon(this.ownerReturnPosition));
       } else {
         body.type = CANNON.Body.DYNAMIC;
         body.collisionResponse = true;
         body.collisionFilterMask = 1;
+        if (leaving && this.ownerInitialized) {
+          body.position.copy(threeToCannon(this.ownerReturnPosition));
+          this.yaw = this.ownerReturnYaw;
+          this.pitch = this.ownerReturnPitch;
+          this.avatarYaw = this.yaw + AVATAR_YAW_OFFSET;
+          for (const [side, hand] of Object.entries(this.hands)) {
+            const offset = side === 'left' ? -0.35 : 0.35;
+            hand.body.position.copy(threeToCannon(
+              this.ownerReturnPosition.clone().add(new THREE.Vector3(offset, 1, -0.65)),
+            ));
+            hand.body.velocity.setZero();
+            hand.previous.copy(cannonToThree(hand.body.position));
+          }
+        }
+        body.velocity.setZero();
+        body.angularVelocity.setZero();
         body.updateMassProperties();
-        if (respawn) this.respawn();
+        this.ownerInitialized = false;
+        if (respawn && leaving) this.respawn();
       }
     }
-    this.pendingImpulse.setZero();
     this.updateHandVisibility();
+    this.updateCamera();
   }
 
   setMode(mode) {
@@ -761,9 +881,20 @@ export class GillaGame {
 
   updateHandVisibility() {
     const two = this.mode === 'two';
-    for (const hand of Object.values(this.hands)) hand.body.collisionResponse = two && !this.ownerMode;
-    for (const hand of [...(this.localHandMeshes || []), ...(this.localArmMeshes || [])]) hand.mesh.visible = two;
-    if (this.localAvatar) this.localAvatar.wrapper.visible = two;
+    const owner = this.ownerMode;
+    for (const hand of Object.values(this.hands)) hand.body.collisionResponse = two && !owner;
+    // In the observer mode the complete character remains in the world. In
+    // normal two-stick play only the extracted hands/arms are shown; the
+    // original skinned body returns when Dono is enabled.
+    for (const hand of [...(this.localHandMeshes || []), ...(this.localArmMeshes || [])]) {
+      hand.mesh.visible = two && !owner;
+    }
+    if (this.localAvatar) {
+      this.localAvatar.wrapper.visible = two || owner;
+      for (const mesh of this.localAvatar.originalMeshes || []) {
+        mesh.visible = owner || !this.localAvatar.hasExtractedMeshes;
+      }
+    }
   }
 
   setMoveInput(side, value) {
@@ -794,12 +925,19 @@ export class GillaGame {
 
   snapTurn(direction) {
     if (this.menuOpen) return;
-    this.yaw += Number(direction) * THREE.MathUtils.degToRad(this.settings.snapAngle);
+    const turn = Number(direction) * THREE.MathUtils.degToRad(this.settings.snapAngle);
+    if (this.ownerMode) this.ownerYaw += turn;
+    else this.yaw += turn;
   }
 
   look(deltaX, deltaY) {
     if (this.menuOpen || !this.settings.dragLook) return;
     const sensitivity = 0.0025 * this.settings.sensitivity;
+    if (this.ownerMode) {
+      this.ownerYaw -= deltaX * sensitivity;
+      this.ownerPitch = THREE.MathUtils.clamp(this.ownerPitch - deltaY * sensitivity, -1.42, 1.42);
+      return;
+    }
     this.yaw -= deltaX * sensitivity;
     this.pitch = THREE.MathUtils.clamp(this.pitch - deltaY * sensitivity, -1.42, 1.42);
   }
@@ -809,7 +947,7 @@ export class GillaGame {
     this.moveInput.left = { x: 0, y: 0 };
     this.moveInput.right = { x: 0, y: 0 };
     this.keyboardMove = { x: 0, y: 0 };
-    this.pendingImpulse.setZero();
+    this.ownerVelocity.set(0, 0, 0);
     if (this.hands.left && this.hands.right) {
       this.hands.left.stick = { x: 0, y: 0 };
       this.hands.right.stick = { x: 0, y: 0 };
@@ -822,20 +960,33 @@ export class GillaGame {
     this.playerBody.position.copy(threeToCannon(this.respawnPoint));
     this.playerBody.velocity.setZero();
     this.playerBody.angularVelocity.setZero();
-    this.pendingImpulse.setZero();
-    this.handMotion.set(0, 0, 0);
+    this.avatarYaw = this.yaw + AVATAR_YAW_OFFSET;
+    if (this.ownerMode && this.ownerInitialized) {
+      this.ownerReturnPosition.copy(this.respawnPoint);
+      this.ownerCameraPosition.copy(this.respawnPoint).add(new THREE.Vector3(0, EYE_HEIGHT, 0));
+      this.ownerVelocity.set(0, 0, 0);
+    }
     for (const [side, hand] of Object.entries(this.hands)) {
       const offset = side === 'left' ? -0.35 : 0.35;
       hand.body.position.copy(threeToCannon(this.respawnPoint.clone().add(new THREE.Vector3(offset, 1, -0.65))));
       hand.body.velocity.setZero();
       hand.previous.copy(cannonToThree(hand.body.position));
-      hand.lastPushAt = -Infinity;
     }
+    this.updateCamera();
     this.callbacks.onStatus?.('Respawn seguro no nível do lobby.');
   }
 
   updateCamera() {
-    if (!this.playerBody || !this.camera) return;
+    if (!this.camera) return;
+    if (this.ownerMode && this.ownerInitialized) {
+      this.camera.position.copy(this.ownerCameraPosition);
+      this.camera.rotation.y = this.ownerYaw;
+      this.camera.rotation.x = this.ownerPitch;
+      this.camera.rotation.z = 0;
+      this.camera.updateMatrixWorld();
+      return;
+    }
+    if (!this.playerBody) return;
     const position = cannonToThree(this.playerBody.position);
     this.camera.position.set(position.x, position.y + EYE_HEIGHT, position.z);
     this.camera.rotation.y = this.yaw;
@@ -849,46 +1000,57 @@ export class GillaGame {
     return this.moveInput[side] || { x: 0, y: 0 };
   }
 
+  updateOwnerMovement(delta) {
+    if (!this.ownerMode || !this.ownerInitialized || !this.camera) return;
+    // Use the observer orientation, never the frozen player body orientation.
+    this.updateCamera();
+    const cameraForward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const cameraRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    const keyboard = this.keyboardMove;
+    const input = Math.hypot(keyboard.x, keyboard.y) > 0.01
+      ? keyboard
+      : this.mode === 'two'
+        ? combineAnalogInputs(this.moveInput.left, this.moveInput.right)
+        : this.moveInput.left;
+    const desired = new THREE.Vector3();
+    if (!this.menuOpen) {
+      desired.addScaledVector(cameraRight, input.x).addScaledVector(cameraForward, -input.y);
+      if (this.keys.has('Space')) desired.y += 1;
+      if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyC')) desired.y -= 1;
+      if (desired.length() > 1) desired.normalize();
+      desired.multiplyScalar(OWNER_SPEED);
+    }
+    this.ownerVelocity.x = damp(this.ownerVelocity.x, desired.x, 18, delta);
+    this.ownerVelocity.y = damp(this.ownerVelocity.y, desired.y, 18, delta);
+    this.ownerVelocity.z = damp(this.ownerVelocity.z, desired.z, 18, delta);
+    this.ownerCameraPosition.addScaledVector(this.ownerVelocity, delta);
+    this.updateCamera();
+  }
+
   updatePlayerVelocity(delta) {
     const body = this.playerBody;
     if (!body) return;
-    const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
-    const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
-    const desired = new THREE.Vector3();
-
     if (this.ownerMode) {
-      const cameraForward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
-      const cameraRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
-      const left = this.getMovementInput('left');
-      const rightInput = this.getMovementInput('right');
-      const input = this.mode === 'two'
-        ? { x: (left.x + rightInput.x) * 0.5, y: (left.y + rightInput.y) * 0.5 }
-        : left;
-      if (!this.menuOpen) {
-        desired.addScaledVector(cameraRight, input.x).addScaledVector(cameraForward, -input.y);
-        if (this.keys.has('Space')) desired.y += 1;
-        if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyC')) desired.y -= 1;
-        if (desired.length() > 1) desired.normalize();
-        desired.multiplyScalar(6);
-      }
-      body.velocity.x = damp(body.velocity.x, desired.x, 18, delta);
-      body.velocity.y = damp(body.velocity.y, desired.y, 18, delta);
-      body.velocity.z = damp(body.velocity.z, desired.z, 18, delta);
+      this.updateOwnerMovement(delta);
+      body.velocity.setZero();
+      body.angularVelocity.setZero();
       this.grounded = false;
       return;
     }
 
+    const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    const desired = new THREE.Vector3();
+    const keyboard = this.keyboardMove;
     let input;
-    if (this.mode === 'one') {
-      input = this.getMovementInput('left');
+    if (Math.hypot(keyboard.x, keyboard.y) > 0.01) {
+      input = keyboard;
+    } else if (this.mode === 'one') {
+      input = this.moveInput.left;
     } else {
-      const left = this.getMovementInput('left');
-      const rightInput = this.getMovementInput('right');
-      const average = { x: (left.x + rightInput.x) * 0.5, y: (left.y + rightInput.y) * 0.5 };
-      // In two-hand mode a downward stroke is a ground push, not a request to
-      // walk backwards. Up/forward strokes and horizontal deflection still
-      // provide a continuous walking fallback.
-      input = { x: average.x, y: Math.min(0, average.y) };
+      // Both sticks contribute directly to walking. Neither downward pull nor
+      // a hand/floor collision is required to produce locomotion.
+      input = combineAnalogInputs(this.moveInput.left, this.moveInput.right);
     }
     const magnitude = Math.min(1, Math.hypot(input.x, input.y));
     if (magnitude > 0.01 && !this.menuOpen) {
@@ -896,18 +1058,19 @@ export class GillaGame {
       if (desired.lengthSq() > 0.000001) desired.normalize();
       desired.multiplyScalar(WALK_SPEED * magnitude);
     }
-    if (this.mode === 'two' && !this.menuOpen) desired.addScaledVector(this.handMotion, 0.35);
     if (this.menuOpen) desired.set(0, 0, 0);
-    desired.clampLength(0, WALK_SPEED * 1.5);
+    desired.clampLength(0, WALK_SPEED);
     body.velocity.x = damp(body.velocity.x, desired.x, 14, delta);
     body.velocity.z = damp(body.velocity.z, desired.z, 14, delta);
 
-    const from = threeToCannon(cannonToThree(body.position).add(new THREE.Vector3(0, 0.12, 0)));
-    const to = threeToCannon(cannonToThree(body.position).add(new THREE.Vector3(0, -0.55, 0)));
-    const result = new CANNON.RaycastResult();
-    this.world.raycastClosest(from, to, { collisionFilterMask: 1 }, result);
-    this.grounded = result.hasHit && result.body !== body;
-    if (this.grounded && body.velocity.y < 0) body.velocity.y = 0;
+    if (this.world) {
+      const from = threeToCannon(cannonToThree(body.position).add(new THREE.Vector3(0, 0.12, 0)));
+      const to = threeToCannon(cannonToThree(body.position).add(new THREE.Vector3(0, -0.55, 0)));
+      const result = new CANNON.RaycastResult();
+      this.world.raycastClosest(from, to, { collisionFilterMask: 1 }, result);
+      this.grounded = result.hasHit && result.body !== body;
+      if (this.grounded && body.velocity.y < 0) body.velocity.y = 0;
+    }
   }
 
   updateHandTargets(delta) {
@@ -927,8 +1090,8 @@ export class GillaGame {
       const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
       const target = this.camera.position.clone()
         .addScaledVector(right, sign * 0.34 + stick.x * 0.25)
-        // Positive stick Y is down on a touch screen. The old sign moved the
-        // hand upwards, making a ground push impossible at full deflection.
+        // Positive stick Y moves the visual hand down on a touch screen. It
+        // does not drive player locomotion or create a ground impulse.
         .addScaledVector(up, -0.58 - stick.y * 1.15)
         .addScaledVector(forward, 0.68 + Math.max(0, -stick.y) * 0.15);
       const minimumY = groundY + HAND_RADIUS - 0.035;
@@ -959,93 +1122,15 @@ export class GillaGame {
     }
   }
 
-  onHandCollide(side, event) {
-    if (this.mode !== 'two' || this.menuOpen || this.ownerMode || !this.playerBody) return;
-    const hand = this.hands[side];
-    if (!hand) return;
-    const contact = event.contact;
-    const impact = contact?.getImpactVelocityAlongNormal
-      ? Math.abs(contact.getImpactVelocityAlongNormal())
-      : Math.max(0, -hand.body.velocity.y);
-    const groundY = this.spawnGroundY || this.lobbyBounds?.min.y || 0;
-    const nearGround = event.body?.gillaSurface === 'floor' || hand.body.position.y <= groundY + HAND_RADIUS + 0.2;
-    if (!nearGround) return;
-    const force = handPushForce(hand.stick.y, impact);
-    if (force >= 0.12) this.queueHandGroundImpulse(side, force);
-  }
-
-  queueHandGroundImpulse(side, force) {
-    const hand = this.hands[side];
-    if (!hand || !this.playerBody || this.mode !== 'two' || this.menuOpen || this.ownerMode) return false;
-    if (this.elapsed - hand.lastPushAt < 0.18) return false;
-    const strength = THREE.MathUtils.clamp(Number(force) || 0, 0, 1.25);
-    if (strength < 0.12) return false;
-    const deltaV = handImpulseDeltaV(strength);
-    const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
-    const impulse = this.playerBody.mass * deltaV;
-    this.pendingImpulse.x += forward.x * impulse;
-    this.pendingImpulse.y = 0;
-    this.pendingImpulse.z += forward.z * impulse;
-    hand.lastPushAt = this.elapsed;
-    this.handPushCount += 1;
-    this.lastHandImpulse = { side, force: strength, deltaVelocity: deltaV, at: this.elapsed };
-    return true;
-  }
-
-  applyPendingHandImpulse() {
-    const body = this.playerBody;
-    const magnitude = Math.hypot(this.pendingImpulse.x, this.pendingImpulse.y, this.pendingImpulse.z);
-    if (!body || this.ownerMode || this.menuOpen || magnitude < 0.0001) {
-      this.pendingImpulse.setZero();
-      return;
-    }
-    body.applyImpulse(this.pendingImpulse);
-    this.pendingImpulse.setZero();
-  }
-
-  detectHandGroundContacts() {
-    if (this.mode !== 'two' || this.menuOpen || this.ownerMode) return;
-    const groundY = this.spawnGroundY || this.lobbyBounds?.min.y || 0;
-    for (const [side, hand] of Object.entries(this.hands)) {
-      hand.groundContact = false;
-      const stick = this.getMovementInput(side);
-      const downwardSpeed = Math.max(0, -hand.body.velocity.y);
-      const force = handPushForce(stick.y, downwardSpeed);
-      if (force < 0.12) continue;
-      const position = cannonToThree(hand.body.position);
-      const from = threeToCannon(position.clone().add(new THREE.Vector3(0, 0.04, 0)));
-      const to = threeToCannon(position.clone().add(new THREE.Vector3(0, -0.24, 0)));
-      const result = new CANNON.RaycastResult();
-      this.world.raycastClosest(from, to, { collisionFilterMask: 1 }, result);
-      if (!result.hasHit) continue;
-      const floor = result.body?.gillaSurface === 'floor' || Math.abs(result.hitPointWorld.y - groundY) < 0.35;
-      hand.groundContact = floor;
-      if (floor) this.queueHandGroundImpulse(side, force);
-    }
-  }
-
   stepPhysics(delta) {
     this.updateCamera();
     this.updatePlayerVelocity(delta);
     this.updateHandTargets(delta);
-    this.applyPendingHandImpulse();
     for (const hand of Object.values(this.hands)) hand.previous.copy(cannonToThree(hand.body.position));
     this.world.step(1 / 60, delta, 3);
-    if (this.mode === 'two' && !this.menuOpen && !this.ownerMode) {
-      const playerVelocity = cannonToThree(this.playerBody.velocity);
-      const leftPosition = cannonToThree(this.hands.left.body.position);
-      const rightPosition = cannonToThree(this.hands.right.body.position);
-      const leftVelocity = leftPosition.clone().sub(this.hands.left.previous).multiplyScalar(1 / Math.max(delta, 0.001)).sub(playerVelocity);
-      const rightVelocity = rightPosition.clone().sub(this.hands.right.previous).multiplyScalar(1 / Math.max(delta, 0.001)).sub(playerVelocity);
-      const average = leftVelocity.add(rightVelocity).multiplyScalar(0.5);
-      average.y = 0;
-      if (average.lengthSq() > 0.0025) this.handMotion.lerp(average, 0.3);
-      else this.handMotion.multiplyScalar(Math.exp(-8 * delta));
-      if (this.handMotion.length() > WALK_SPEED * 1.5) this.handMotion.setLength(WALK_SPEED * 1.5);
-      this.detectHandGroundContacts();
-    } else {
-      this.handMotion.set(0, 0, 0);
-    }
+    // Hand bodies collide only with the static world. They never apply an
+    // impulse to playerBody, and walking is driven exclusively by analog or
+    // keyboard input above.
     this.updateCamera();
   }
 
@@ -1053,12 +1138,22 @@ export class GillaGame {
     if (!this.localAvatar || !this.playerBody) return;
     const position = cannonToThree(this.playerBody.position);
     this.localAvatar.wrapper.position.copy(position);
-    this.localAvatar.wrapper.rotation.y = this.yaw + Math.PI;
+    // The GLB faces +Z while the first-person camera looks along -Z at yaw 0.
+    // Damp the shortest angular path so turning never flips the monkey.
+    this.avatarYaw = dampAngle(this.avatarYaw, this.yaw + AVATAR_YAW_OFFSET, 18, delta);
+    this.localAvatar.wrapper.rotation.y = this.avatarYaw;
     this.localAvatar.wrapper.updateMatrixWorld(true);
-    if (this.mode === 'two') {
+    const showArms = this.mode === 'two' && !this.ownerMode;
+    if (showArms && this.scene) {
       this.scene.updateMatrixWorld(true);
       solveArm(this.localAvatar.bones, 'L', cannonToThree(this.hands.left.body.position), this.localAvatar.wrapper);
       solveArm(this.localAvatar.bones, 'R', cannonToThree(this.hands.right.body.position), this.localAvatar.wrapper);
+    } else {
+      for (const name of [...ARM_BONES.L, ...ARM_BONES.R]) {
+        const bone = this.localAvatar.bones[name];
+        const base = this.localAvatar.baseRotations.get(bone);
+        if (bone && base) bone.quaternion.copy(base);
+      }
     }
     for (const side of ['L', 'R']) {
       for (let finger = 1; finger <= 3; finger += 1) {
@@ -1077,14 +1172,19 @@ export class GillaGame {
       const body = this.hands[hand.side === 'L' ? 'left' : 'right'].body;
       hand.mesh.position.copy(cannonToThree(body.position));
       hand.mesh.quaternion.copy(this.camera.quaternion);
-      hand.mesh.visible = this.mode === 'two';
+      hand.mesh.visible = this.mode === 'two' && !this.ownerMode;
     }
   }
 
   animateRemote(remote, delta) {
     const avatar = remote.avatar;
     avatar.wrapper.position.lerp(remote.target, 1 - Math.exp(-12 * delta));
-    avatar.wrapper.rotation.y = THREE.MathUtils.lerp(avatar.wrapper.rotation.y, (remote.yaw || 0) + Math.PI, 1 - Math.exp(-12 * delta));
+    avatar.wrapper.rotation.y = dampAngle(
+      avatar.wrapper.rotation.y,
+      (remote.yaw || 0) + AVATAR_YAW_OFFSET,
+      12,
+      delta,
+    );
     remote.phase += delta * (remote.moving ? 8 : 2);
     const swing = Math.sin(remote.phase) * (remote.moving ? 0.48 : 0.04);
     for (const [name, direction] of [
@@ -1129,6 +1229,44 @@ export class GillaGame {
     mouth.scale.set(1, 0.35 + level * 1.8, 1);
   }
 
+  updatePcMarker() {
+    if (!this.pcMarker || !this.camera) return;
+    const distance = this.camera.position.distanceTo(this.pcMarker.position);
+    // Keep the world-anchored label readable without turning it into a HUD
+    // button. Its position remains attached to the normalized Computer mesh.
+    const scale = THREE.MathUtils.clamp(distance * 0.16, 0.8, 2.2);
+    this.pcMarker.scale.set(1.5 * scale, 0.375 * scale, 1);
+    this.pcMarker.material.opacity = this.pcNear ? 1 : 0.82;
+  }
+
+  tryInteractAt(clientX, clientY) {
+    if (!this.ready || !this.pcMarker || !this.camera || !this.canvas?.getBoundingClientRect || this.menuOpen) return false;
+    const rect = this.canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return false;
+    const pointer = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(pointer, this.camera);
+    const hits = raycaster.intersectObject(this.pcMarker, true);
+    if (!hits.length) return false;
+    if (!this.pcNear) {
+      this.callbacks.onStatus?.('Aproxime-se do PC para usar o marcador.');
+      return true;
+    }
+    this.callbacks.onPCRequest?.();
+    return true;
+  }
+
+  capturePhoto() {
+    if (!this.renderer || !this.scene || !this.camera || !this.canvas?.toDataURL) return null;
+    // Render immediately before reading the buffer. The resulting PNG includes
+    // the original scene background and is not cropped or made transparent.
+    this.renderer.render(this.scene, this.camera);
+    return this.canvas.toDataURL('image/png');
+  }
+
   sendNetworkState(time) {
     if (!this.network.authenticated || time - this.lastNetworkSend < 66) return;
     this.lastNetworkSend = time;
@@ -1160,13 +1298,14 @@ export class GillaGame {
     this.stepPhysics(delta);
     this.updateLocalAvatar(delta);
     for (const remote of this.remotePlayers.values()) this.animateRemote(remote, delta);
-    if (this.playerBody) {
+    if (this.playerBody && this.computerPosition) {
       const playerPosition = cannonToThree(this.playerBody.position);
       this.pcNear = Math.hypot(
         playerPosition.x - this.computerPosition.x,
         playerPosition.z - this.computerPosition.z,
       ) < 4.5;
     }
+    this.updatePcMarker();
     this.callbacks.onPCProximity?.(this.pcNear);
     this.sendNetworkState(time);
     this.callbacks.onTimer?.(Math.floor((Date.now() - this.startedAt) / 1000));
@@ -1204,6 +1343,13 @@ export class GillaGame {
       localArmMeshes: this.localArmMeshes?.length || 0,
       menuOpen: this.menuOpen,
       ownerMode: this.ownerMode,
+      ownerInitialized: this.ownerInitialized,
+      cameraPosition: this.camera ? this.camera.position.toArray() : null,
+      ownerCameraPosition: this.ownerCameraPosition.toArray(),
+      avatarYaw: this.avatarYaw,
+      avatarVisible: Boolean(this.localAvatar?.wrapper.visible),
+      pcNear: this.pcNear,
+      pcMarkerPosition: this.pcMarker ? this.pcMarker.position.toArray() : null,
       brightness: this.settings.brightness,
       grounded: Boolean(this.grounded),
       handPushCount: this.handPushCount,

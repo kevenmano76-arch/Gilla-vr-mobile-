@@ -102,7 +102,7 @@ export function saveSettings(settings, bridge = globalThis.GillaAndroid) {
   return clean;
 }
 
-export function normalizeServerUrl(value, fallback = globalThis.location?.origin || '') {
+export function normalizeServerUrl(value, fallback = '') {
   const raw = String(value || fallback || '').trim();
   if (!raw) return '';
   if (/^wss?:\/\//i.test(raw)) return raw;
